@@ -692,6 +692,40 @@ def MethodsAgree (p : Program) (q : Eval.Program) (S : Sigs) (f : Nat) : Prop :=
     Eval.stateNames q (Eval.methodName T g) = (S.passed (Eval.methodName T g)).map (·.1) ∧
     ∃ fn, p.methods.lookup (T, g) = some (false, fn) ∧ CallAgrees p q S f (Eval.methodName T g) fn ks rs
 
+/-- A method without results can fall through. Observe that normal exit as the
+empty tuple, not as a value that a Go expression can use. -/
+def applyReader (rs : List Kind) (q : Eval.Program) (f : Nat) (g : String) (vs : List Eval.Val) :
+    Core.Res Eval.Val Eval.Val :=
+  match f with
+  | 0 => none
+  | f + 1 =>
+    match q.funcs.lookup g with
+    | none => none
+    | some (params, body) =>
+      if params.length != vs.length then none
+      else match Eval.execStmt q f (params.zip vs).reverse body with
+        | some (.ret v) => .ok v
+        | some (.panic x) => .fail x
+        | some (.normal _) => if rs.isEmpty then .ok (Eval.tupleVal []) else none
+        | _ => none
+
+/-- This extra observation leaves all outcomes of an expression call intact. -/
+theorem Runs.ofReader {q : Eval.Program} {rs : List Kind} {f : Nat} {g : String}
+    {vs : List Eval.Val} {y : M (List TVal)} (h : Runs (Returns p O rs) m (applyReader rs q f g vs) y) :
+    Runs (Returns p O rs) m (applyFunc q f g vs) y := by
+  cases f with
+  | zero => trivial
+  | succ f =>
+    simp only [applyFunc, applyReader] at h ⊢
+    rcases hq : q.funcs.lookup g with _ | ⟨xs, body⟩ <;> rw [hq] at h
+    · trivial
+    dsimp only at h ⊢
+    by_cases hn : (xs.length != vs.length) = true
+    · rw [if_pos hn]; trivial
+    rw [if_neg hn] at h ⊢
+    rcases he : Eval.execStmt q f (xs.zip vs).reverse body with _ | ⟨_ | _ | _ | _ | _⟩ <;>
+      rw [he] at h <;> first | exact h | trivial
+
 /-- Calls of the methods of `S` that only read the struct behind their receiver agree. -/
 def ReadersAgree (p : Program) (q : Eval.Program) (S : Sigs) (f : Nat) : Prop :=
   ∀ T g ks as rs, S.readers T g = some (ks, as, rs) →
@@ -699,7 +733,7 @@ def ReadersAgree (p : Program) (q : Eval.Program) (S : Sigs) (f : Nat) : Prop :=
     Eval.stateNames q (Eval.methodName T g) = (S.passed (Eval.methodName T g)).map (·.1) ∧ (∀ k ∈ rs, k.copies) ∧
     ∃ fn, p.methods.lookup (T, g) = some (true, fn) ∧ ∀ ss us vs ws m O c, S.start.In m → S.start.Fits O m →
       Shared p O m (S.passed (Eval.methodName T g)) ss → O c → Lent p O m T ks c us → Vals p O m as vs ws →
-      ∃ n, Runs (Returns p O rs) m (applyFunc q f (Eval.methodName T g) (ss.map (·.2) ++ .strct us :: vs))
+      ∃ n, Runs (Returns p O rs) m (applyReader rs q f (Eval.methodName T g) (ss.map (·.2) ++ .strct us :: vs))
         (invoke p n fn ((.ptr (some { addr := c }), .ptr (.named T)) :: ws) false)
 
 /-- A pointer to a struct that is not in the store `m₀`. `Spec/Eval.lean` has the struct. -/
@@ -3376,7 +3410,7 @@ theorem reader_agrees {q : Eval.Program} {S : Sigs} {f : Nat} (calls : CallsAgre
       obtain ⟨hback, hfits, hl⟩ := hlent hm
       obtain ⟨n, h⟩ := hcall ss xs vs ws m₁ O' c (env.1.1.grow hm) hfits ((hsh hm).widen hsub hback) hO hl
         (hv.widen hsub hback)
-      exact ⟨n, h.imp fun _ _ _ ⟨vs, hv, hr⟩ => ⟨vs, hv, hr.fewer hcop hsub⟩⟩
+      exact ⟨n, h.ofReader.imp fun _ _ _ ⟨vs, hv, hr⟩ => ⟨vs, hv, hr.fewer hcop hsub⟩⟩
   refine ⟨n + 2, ?_⟩
   have h := h.le (z := fun m => (evalMulti p (n + 1) R args >>= fun ws =>
       invoke p (n + 1) fn ((.ptr (some { addr := c }), .ptr (.named T)) :: ws) false) m)

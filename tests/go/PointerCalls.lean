@@ -1,5 +1,4 @@
-import tolean.Go.Proof.RunCall
-import tolean.Go.Translate.Pointers
+import tolean.Go.Proof.PointerPass
 
 /-! A counter with a method that changes it, a method that reads it and a constructor.
 These examples check the actual output of the pointer pass for this one package. -/
@@ -45,7 +44,7 @@ private theorem lender : BasicLender p q sigs "Counter" "Inc" fs [] [] := by
 private theorem reader : BasicReader p q sigs "Counter" "Get" fs [] [.int] := by
   refine ⟨rfl, rfl, rfl, ⟨[("c", ptr)], [("_", intTy)], false, [get]⟩, "c", ptr, [], [get],
     [], [.num "int" true 64], s, ctx .read, rfl, rfl, rfl, by decide, by decide, .blank .nil,
-    rfl, rfl, .cons rfl ⟨"int", rfl⟩ .nil, by simp, .nil, fun _ _ => rfl, .cons ?_ .nil⟩
+    rfl, rfl, .cons rfl ⟨"int", rfl⟩ .nil, .nil, fun _ _ => rfl, .cons ?_ .nil⟩
   exact .ret (k := .int) ⟨rfl, rfl, rfl⟩ rfl
     (.pointField (T := "Counter") (ks := fs) (ac := .read) rfl rfl) (.inl rfl)
 
@@ -111,5 +110,44 @@ private def gives (name : String) (args : List Eval.Val) (expected : Eval.Val) :
 #guard gives "Counter.Inc" [.strct zeroFields] (.strct [("n", .int 1)])
 #guard gives "Counter.Get" [.strct zeroFields] (.int 0)
 #guard gives "New" [] (.strct zeroFields)
+
+-- These are kernel checks of the agreement hypotheses, not translation fixtures.
+example : PointerPass.check decls = true := by decide +kernel
+
+private def method (name : String) (ss : List Stmt) (result := false) : Decl :=
+  .func s (some recv) name [] (if result then some [.mk s [] intTy none] else none) (.block s ss)
+
+private def localPtr : Stmt := .assign s ":=" [.ident s "p"] [.call s (.ident s "New") [] false]
+private def atP (g : String) : Expr := .call s (.selector s (.ident s "p") g) [] false
+private def pf : Expr := .selector s (.ident s "p") "n"
+private def entry (ss : List Stmt) : Decl :=
+  .func s none "F" [] (some [.mk s [] intTy none]) (.block s (localPtr :: ss ++ [.ret s [atP "Get"]]))
+
+private def explicit := method "Bump" [inc, .ret s []]
+private def observer := method "Observe" [localPtr, .assign s "=" [pf] [field]]
+private def changing := method "Next" [inc, get] true
+private def caller := entry [.expr s (atP "Bump"), .assign s "=" [pf] [atP "Next"]]
+private def combined := explicit :: observer :: changing :: caller :: decls
+
+example : PointerPass.check (explicit :: decls) = true := by decide +kernel
+example : PointerPass.check (observer :: decls) = true := by decide +kernel
+example : PointerPass.check combined = true := by decide +kernel
+
+-- The observer reaches the end normally. It does not need to manufacture a result.
+#guard match applyReader [] (Eval.program (Pointers.lower combined)) 16 "Counter.Observe" [.strct zeroFields] with
+  | some (.ok v) => decide (v = Eval.tupleVal [])
+  | _ => false
+
+-- A copied pointer, a reassignment and a receiver method with a package write are outside.
+example : PointerPass.check (entry [.assign s ":=" [.ident s "other"] [.ident s "p"],
+    .assign s "=" [.selector s (.ident s "other") "n"] [pf]] :: decls) = false := by
+  decide +kernel
+example : PointerPass.check (entry [.assign s "=" [.ident s "p"] [.unary s "&" lit]] :: decls) = false := by
+  decide +kernel
+example : PointerPass.check (.gen (.mk s "var" [.value s ["v"] (some intTy) []]) ::
+    method "Write" [inc, .assign s "=" [.ident s "v"] [field]] :: decls) = false := by decide +kernel
+
+-- A bare return in a reader is not a normal exit in the value interpreter.
+example : PointerPass.check (method "Early" [.ret s []] :: decls) = false := by decide +kernel
 
 end tolean.Go.Run.PointerExamples

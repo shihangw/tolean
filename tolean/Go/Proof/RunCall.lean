@@ -6,8 +6,9 @@ The two interpreters agree on calls of basic functions.
 A package constant, a package variable that no code changes, `true`, `false` or
 `nil` has the same value in both (`BasicName`, `names_agree`). A basic function
 (`BasicFunc`) has parameters and one or more results of basic types, and a body
-of basic code. Named results are variables at the start of the body (`ResultVars`). A
-`return` without values is left out, as in `Spec/Eval.lean`. It can read package variables that other functions change, which
+of basic code. Named results are variables at the start of the body (`ResultVars`). The value interpreter leaves out a bare `return`. The pointer pass turns a bare
+`return` in a changing method into a return of the receiver. A function can read
+package variables that other functions change, which
 `Spec/Eval.lean` passes as its first arguments. A function that changes such
 variables (`BasicWriter`) also returns their new values in `Spec/Eval.lean`, after
 its results. It can have no results. A method with a value receiver (`BasicMethod`) is a
@@ -27,8 +28,9 @@ not pointer methods or constructors.
 
 For 64-bit `int`, each result or panic from the value interpreter has a matching run
 of the store interpreter with some fuel. No claim follows when the value interpreter
-returns `none`. The hypotheses relate two given programs. They do not establish that
-`Pointers.lower` produces such a pair, so pointer code gets no certificate.
+returns `none`. The hypotheses relate two given programs. `Proof/PointerPass.lean`
+checks them for a subset of the output of `Pointers.lower`. The certificate command
+does not use that check yet.
 
 `append` in `Spec/Eval.lean` can make a slice that is longer than an `int` counts,
 and a string can have more bytes than that, which is not possible in Go. A package that
@@ -118,8 +120,8 @@ def BasicWriter (p : Program) (q : Eval.Program) (S : Sigs) (g : String) (ks rs 
 /-- `g` is a method of `T` that changes the struct that its receiver, the pointer `r`, points
 to, itself or through a call. The fields of the struct have the kinds `fs`. The function in
 the owner form takes the struct, and it returns the struct after its results, also at the end
-of a body without a `return`. A method without results whose body ends in an explicit `return`
-is left out: the pass puts the struct in that `return` and adds no statement at the end. -/
+of a body without a `return`. A final explicit `return` already returns the struct
+through `BasicCode.retLent`, so it needs no extra statement. -/
 def BasicLender (p : Program) (q : Eval.Program) (S : Sigs) (T g : String) (fs : List (String × Kind))
     (ks rs : List Kind) : Prop :=
   q.methods.lookup g = some (Eval.methodName T g) ∧ q.writers.contains (Eval.methodName T g) = false ∧
@@ -129,7 +131,7 @@ def BasicLender (p : Program) (q : Eval.Program) (S : Sigs) (T g : String) (fs :
     ResultVars fn.results ds ∧
     q.funcs.lookup (Eval.methodName T g) =
       some ((S.passed (Eval.methodName T g)).map (·.1) ++ fn.params.map (·.1), .block sp (body ++ last)) ∧
-    (rs ≠ [] ∧ last = [] ∨
+    ((rs ≠ [] ∨ ∃ pre s, fn.body = pre ++ [.ret s []]) ∧ last = [] ∨
       rs = [] ∧ (∃ s s', last = [.ret s [.ident s' r]]) ∧ Γ.flatten.lookup r = some (.point T fs .lent)) ∧
     fn.variadic = false ∧ BasicResults p fn.results rs ts ∧ BasicParams p ps ks ∧
     (∀ x ∈ fn.params, (S.passed (Eval.methodName T g)).lookup x.1 = none) ∧
@@ -139,7 +141,7 @@ def BasicLender (p : Program) (q : Eval.Program) (S : Sigs) (T g : String) (fs :
 
 /-- `g` is a method of `T` that only reads the struct that its receiver, the pointer `r`,
 points to. The fields of the struct have the kinds `fs`. The function in the owner form takes
-the struct as a value. -/
+the struct as a value. With no result, `applyReader` observes normal exit. -/
 def BasicReader (p : Program) (q : Eval.Program) (S : Sigs) (T g : String) (fs : List (String × Kind))
     (ks rs : List Kind) : Prop :=
   q.methods.lookup g = some (Eval.methodName T g) ∧ q.writers.contains (Eval.methodName T g) = false ∧
@@ -149,7 +151,7 @@ def BasicReader (p : Program) (q : Eval.Program) (S : Sigs) (T g : String) (fs :
     ResultVars fn.results ds ∧
     q.funcs.lookup (Eval.methodName T g) =
       some ((S.passed (Eval.methodName T g)).map (·.1) ++ fn.params.map (·.1), .block sp body) ∧
-    fn.variadic = false ∧ BasicResults p fn.results rs ts ∧ rs ≠ [] ∧ BasicParams p ps ks ∧
+    fn.variadic = false ∧ BasicResults p fn.results rs ts ∧ BasicParams p ps ks ∧
     (∀ x ∈ fn.params, (S.passed (Eval.methodName T g)).lookup x.1 = none) ∧
     BasicCode p q (S.within (Eval.methodName T g)) rs
       (paramCtx [[(r, .point T fs .read)], (S.passed (Eval.methodName T g)).reverse] ps ks) (.list body)
@@ -749,7 +751,7 @@ theorem reader_calls (hw : p.impl.width = 64) {q : Eval.Program} (distinct : Dis
     (readers : ∀ T g fs ks rs, S.readers T g = some (fs, ks, rs) → BasicReader p q S T g fs ks rs) {f : Nat}
     (ih : CallsAgree p q S f) : ReadersAgree p q S (f + 1) := by
   intro T g fs ks rs hS
-  obtain ⟨h1, h2, h2', fn, r, te, ps, body, ds, ts, sp, Γ, h3, hfp, hte, hr1, hr2, hds, h4, h5, h6, h7,
+  obtain ⟨h1, h2, h2', fn, r, te, ps, body, ds, ts, sp, Γ, h3, hfp, hte, hr1, hr2, hds, h4, h5, h6,
     h9, hps, hb⟩ := readers T g fs ks rs hS
   refine ⟨h1, h2, h2', h6.copies, fn, h3, ?_⟩
   generalize Eval.methodName T g = g at *
@@ -794,14 +796,17 @@ theorem reader_calls (hw : p.impl.width = 64) {q : Eval.Program} (distinct : Dis
     rw [zip_params hsh.names, hfp]
     simp
   have hlen : fn.params.length = vs.length + 1 := by rw [hfp]; simp; omega
-  simp only [applyFunc, h4, List.length_map, List.length_append, hls, bne_iff_ne, ne_eq, List.length_cons,
+  simp only [applyReader, h4, List.length_map, List.length_append, hls, bne_iff_ne, ne_eq, List.length_cons,
     hlen, not_true_eq_false, if_false, eval_block, hzip]
   simp only [evalCode, runCode] at h
   have inv := fun O' m₃ => invoke_eq (O := O') (m₂ := m₃) h5 hds h6 (by simp; omega) hbind (n := n)
   rcases hx : Eval.exec q f (((ps.map (·.1)).zip vs).reverse ++ (r, .strct us) :: ss.reverse) body with
     _ | ⟨E' | v | v | E' | E'⟩ <;> rw [hx] at h
   · trivial
-  · trivial
+  · obtain ⟨R', m₃, h, ⟨_, s'⟩, _⟩ := h
+    cases rs with
+    | nil => exact ⟨[], m₃, (inv O m₃).2.1 rfl h, ⟨[], rfl, .nil⟩, s'.base.1.prefix⟩
+    | cons => trivial
   · obtain ⟨R', m₃, us₁, h, hm', _, vs', ss', ho, rfl, hv, hs'⟩ := h
     obtain rfl : ss' = [] := by simpa [Sigs.within] using ((Base.given ⟨rfl, rfl⟩).mp hs').names
     rw [List.map_nil, List.append_nil]

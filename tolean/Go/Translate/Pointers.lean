@@ -20,9 +20,9 @@ pointer is one of these: the read or the assignment of a field, the call of a
 method, and `return p` of a local pointer. A name that the function declares
 twice is left out too, so a name always means one variable.
 
-No theorem covers this pass yet, so certificates read the declarations as the
-source has them. They then have no theorem for a function that the pass
-changes. See `docs/decisions/2026-12-31-go-pointer-receivers.md`.
+`Proof/PointerPass.lean` checks the result of this pass for a subset of
+straight-line programs. Certificates still read the original declarations
+and do not cover pointer code. See `docs/decisions/2026-12-31-go-pointer-receivers.md`.
 -/
 namespace tolean.Go.Pointers
 
