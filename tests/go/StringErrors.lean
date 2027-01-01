@@ -42,7 +42,7 @@ private def refused (r : Except String String) : Bool :=
 -- The alias of the standard package takes the name; `errors` is then unbound.
 #guard refused (translateWith "e \"errors\"" sentinel)
 -- A direct call, and `fmt.Errorf`.
-#guard writes (translateWith "\"errors\"" direct) "(some (.sentinel \"y\"))"
+#guard writes (translateWith "\"errors\"" direct) "(Go.errorsNew \"y\")"
 #guard refused (translateWith "\"example.com/errors\"" direct)
 #guard writes (translateWith "\"fmt\"" wrapped) "(Go.errorf ErrX)"
 #guard refused (translateWith "\"example.com/x/fmt\"" wrapped)
@@ -77,13 +77,24 @@ private def twoFiles : Except String String :=
 
 #guard writes twoFiles "Go.errorf ErrX"
 
+/-! In the namespace `Go`, a function `errorsNew` of the package would take the
+place of `Go.errorsNew`, so the translation is refused there. -/
+private def capturing (ns : String) : Except String String :=
+  Translate.translate [("k.go", "package k\n\nimport \"errors\"\n\n" ++ direct ++
+    "\nfunc errorsNew(s string) error { return nil }\n\nfunc G() error { return errorsNew(\"b\") }\n")]
+    ⟨["F", "G"], [], []⟩ ns
+#guard refused (capturing "Go")
+#guard refused (capturing "Acme.Go")
+#guard writes (capturing "K") "(Go.errorsNew \"y\")"
+#guard writes (capturing "Go.K") "(Go.errorsNew \"y\")"
+
 /-! Every escape that Go permits in an interpreted string spells the same
 path: octal, `\x`, `\u` and `\U`. These translated before the import check
 and still do. -/
-#guard writes (translateWith "\"\\145rrors\"" direct) "(some (.sentinel \"y\"))"
-#guard writes (translateWith "\"\\x65rrors\"" direct) "(some (.sentinel \"y\"))"
-#guard writes (translateWith "\"\\u0065rrors\"" direct) "(some (.sentinel \"y\"))"
-#guard writes (translateWith "\"\\U00000065rrors\"" direct) "(some (.sentinel \"y\"))"
+#guard writes (translateWith "\"\\145rrors\"" direct) "(Go.errorsNew \"y\")"
+#guard writes (translateWith "\"\\x65rrors\"" direct) "(Go.errorsNew \"y\")"
+#guard writes (translateWith "\"\\u0065rrors\"" direct) "(Go.errorsNew \"y\")"
+#guard writes (translateWith "\"\\U00000065rrors\"" direct) "(Go.errorsNew \"y\")"
 #guard writes (translateWith "\"\\146mt\"" wrapped) "(Go.errorf ErrX)"
 #guard writes (translateWith "\"\\u0066mt\"" wrapped) "(Go.errorf ErrX)"
 #guard writes (translateWith "\"\\U00000066mt\"" wrapped) "(Go.errorf ErrX)"
