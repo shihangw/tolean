@@ -869,17 +869,71 @@ def recvOf : List Field → Option (String × String)
 is: `T.M`, which no Go identifier can be. -/
 def methodName (t m : String) : String := t ++ "." ++ m
 
+/-- The name of the element in a range loop that names none. No Go name has a `'`. -/
+def rangeElement : String := "_x'"
+
+/-- The iteration variables of a `range` clause in the form of `:=`, for a clause that
+keeps none of them. `range e`, `_ = range e` and `_, _ = range e` become
+`_, _x' := range e`, and `i, _ := range e` becomes `i := range e`. An assignment to the blank
+identifier evaluates its value and drops it (Go specification, "Assignment statements"),
+and the values of a range clause are an index and an element, so the loop has the same
+iterations (Go specification, "For statements with range clause"). The specification lets
+a clause with at most one variable leave out the evaluation of an array with a constant
+length. The interpreter has no arrays, and a `range` over anything but a slice has no meaning
+in it. `_ := range e` declares no variable, which Go rejects, so it stays as it is. -/
+def rangeVars (sp : Span) : Option String → Option Expr → Option Expr →
+    Option String × Option Expr × Option Expr
+  | none, none, none | some "=", some (.ident _ "_"), none
+  | some "=", some (.ident _ "_"), some (.ident _ "_") =>
+    (some ":=", some (.ident sp "_"), some (.ident sp rangeElement))
+  | some ":=", some (.ident isp i), some (.ident vsp "_") =>
+    if i == "_" then (some ":=", some (.ident isp i), some (.ident vsp "_"))
+    else (some ":=", some (.ident isp i), none)
+  | op, k, v => (op, k, v)
+
+mutual
+
+/-- The statement with `rangeVars` in each of its `range` clauses. -/
+def Stmt.nameRanges : Stmt → Stmt
+  | .block sp ss => .block sp (stmtsNameRanges ss)
+  | .ifStmt sp i c b e => .ifStmt sp i c (Stmt.nameRanges b) (optNameRanges e)
+  | .forStmt sp i c p b => .forStmt sp i c p (Stmt.nameRanges b)
+  | .range sp op k v x b =>
+    let (op, k, v) := rangeVars sp op k v
+    .range sp op k v x (Stmt.nameRanges b)
+  | .switchStmt sp i t bsp cs => .switchStmt sp i t bsp (clausesNameRanges cs)
+  | .typeSwitch sp i g bsp cs => .typeSwitch sp i g bsp (clausesNameRanges cs)
+  | s => s
+
+/-- `Stmt.nameRanges` of each statement. -/
+def stmtsNameRanges : List Stmt → List Stmt
+  | [] => []
+  | s :: ss => Stmt.nameRanges s :: stmtsNameRanges ss
+
+def optNameRanges : Option Stmt → Option Stmt
+  | none => none
+  | some s => some (Stmt.nameRanges s)
+
+/-- `stmtsNameRanges` of the statements of each clause. -/
+def clausesNameRanges : List CaseClause → List CaseClause
+  | [] => []
+  | .mk sp es body :: cs => .mk sp es (stmtsNameRanges body) :: clausesNameRanges cs
+
+end
+
 /-- A declaration as a function without a receiver. A method
 `func (r T) M(ps) R { … }` is the function `T.M(r T, ps) R` (Go
 specification, "Method declarations" and "Method values": `x.M(a)` calls it
-with `x` as its first argument). -/
+with `x` as its first argument). Each `range` clause of the body names what it
+needs (`Stmt.nameRanges`). -/
 def asFunc : Decl → Option Decl
-  | .func sp none name params results body => some (.func sp none name params results body)
+  | .func sp none name params results body => some (.func sp none name params results (Stmt.nameRanges body))
   | .func sp (some recv) name params results body =>
     match recvOf recv with
     | some (r, t) =>
       if name == "_" then none
-      else some (.func sp none (methodName t name) (.mk sp [r] (.ident sp t) none :: params) results body)
+      else some (.func sp none (methodName t name) (.mk sp [r] (.ident sp t) none :: params) results
+        (Stmt.nameRanges body))
     | none => none
   | .gen _ => none
 

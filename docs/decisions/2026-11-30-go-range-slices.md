@@ -58,10 +58,24 @@ which makes the function return `Except`. Writing the pair with a fold over
 `List.zipIdx` would avoid the test, but it needs a loop lemma with two
 binders, which this change does not add.
 
+## Loops that name no element
+
+A later change adds `for range s`, `for _ = range s`, `for _, _ = range s`
+and `for i, _ := range s`. Assigning to `_` only drops a value, so these
+loops have the iterations of a form that the interpreter has already.
+`Stmt.nameRanges` in `Spec/Eval.lean` writes them in that form when the
+package is read, with the name `_x'` for an element without one. No Go name
+has a `'`, so the name hides nothing. The translator and the interpreter both
+read the functions through it (`Eval.asFunc`), so no proof about loops
+changes, and a certificate covers these loops too.
+
+`for _ := range s` declares no variable, and Go rejects it. Tolean keeps it
+outside the subset.
+
 ## Refused
 
-- `for i, x := range s` with `_` for `i` or `x` (`for _, x` has its own
-  form), with one name twice or the name of the slice, or with an empty body.
+- `for i, x := range s` with one name twice or the name of the slice, or with
+  an empty body.
 - Ranging over anything but a local slice: literals, calls, fields,
   strings (whose range gives runes), arrays, maps, channels, integers and
   function iterators.

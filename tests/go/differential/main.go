@@ -28,7 +28,7 @@
 // inside another loop, with a break or a continue under a test of the index,
 // and with literal bounds or bounds that read the length of a string, and
 // condition-only loops for i < b { …; i++ } with a break, and range loops
-// for _, e := range s, s[k:] and s[:] and for i := range s over a slice local, with a break
+// for _, e := range s, s[k:] and s[:], for i := range s and for range s over a slice local, with a break
 // or a continue; calls
 // of functions declared earlier; package-level constants, typed and
 // untyped, alone and in groups, and package-level variables that no
@@ -1902,15 +1902,16 @@ func (g *gen) loop() {
 // indices, or `for i, e := range s`, over the slice local s, or
 // `for _, e := range s[k:]` or `s[:]`, whose constant low bound panics out
 // of range before the loop. The body changes neither i, e nor s, and tests
-// e to break or continue, which also uses e.
+// e to break or continue, which also uses e. Some loops name no element, as
+// in `for range s`.
 func (g *gen) rangeLoop(s *local) {
 	s.used = true
 	elem := &local{name: g.fresh(), t: s.elem, used: true}
 	var index *local
-	switch r := g.pick(10); {
+	switch r := g.pick(12); {
 	case r < 4:
 		elem.t = tInt
-		g.line("for %s := range %s {", elem.name, s.name)
+		g.line("for %s%s := range %s {", elem.name, []string{"", ", _"}[g.pick(2)], s.name)
 	case r < 6:
 		index = &local{name: g.fresh(), t: tInt, used: true}
 		// The translation reads `s[i]` with a bounds check, so the function
@@ -1924,18 +1925,26 @@ func (g *gen) rangeLoop(s *local) {
 			low = ""
 		}
 		g.line("for _, %s := range %s[%s:] {", elem.name, s.name, low)
-	default:
+	case r < 10:
 		g.line("for _, %s := range %s {", elem.name, s.name)
+	default:
+		elem = nil
+		g.line("for %srange %s {", []string{"", "_ = ", "_, _ = "}[g.pick(3)], s.name)
 	}
 	mark := len(g.locals)
 	if index != nil {
 		g.locals = append(g.locals, index)
 	}
-	g.locals = append(g.locals, elem)
+	if elem != nil {
+		g.locals = append(g.locals, elem)
+	}
 	g.inLoop = true
 	g.indent++
 	g.stmts(g.pick(3), 1)
-	if index != nil {
+	if elem == nil {
+		cond, _ := g.expr(tBool, 1)
+		g.line("if %s {", cond)
+	} else if index != nil {
 		g.line("if %s == %s || %s == %d {", elem.name, g.literal(elem.t), index.name, g.pick(4))
 	} else {
 		g.line("if %s == %s {", elem.name, g.literal(elem.t))
@@ -1943,9 +1952,12 @@ func (g *gen) rangeLoop(s *local) {
 	g.line("\t%s", []string{"break", "continue"}[g.pick(2)])
 	g.line("}")
 	g.assign(mark)
-	if index != nil {
+	switch {
+	case elem == nil:
+		g.use(mark)
+	case index != nil:
 		g.use(mark + 2)
-	} else {
+	default:
 		g.use(mark + 1)
 	}
 	g.inLoop = false
