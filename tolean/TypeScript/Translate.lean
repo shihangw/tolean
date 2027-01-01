@@ -1784,6 +1784,17 @@ def translateFieldType (span : Span) (optional : Bool) (field : String) (type : 
     else pure (Ty.optional type)
   return type
 
+/-- Why a field of a structure may not have the name `field`. -/
+def structureNameRefusal (field : String) : String :=
+  s!"a field cannot have the name '{field}', which Lean declares for every structure; choose another name"
+
+/-- Refuse a field of an interface or an object type that has a name that Lean
+declares for every structure. The structure leaves a tag field out, so a tag
+may have any name. -/
+def checkStructureName (span : Span) (field : String) (type : Ty) : TM Unit := do
+  if IR.structureNames.contains field && !(type.lean matches .tag _) then
+    reject span (structureNameRefusal field)
+
 mutual
 
 /-- The type of `t` in the subset. The output writes it as `Ty.lean`. -/
@@ -1958,6 +1969,7 @@ def translateInlineFields (seen : List String) : List TypeField → TM (List (St
     let name ← checkName span name true
     if seen.contains name then reject span s!"'{name}' is declared twice"
     let type ← translateFieldType span optional name type (translateType type)
+    checkStructureName span name type
     return (name, type) :: (← translateInlineFields (name :: seen) fields)
 termination_by structural fields => fields
 
@@ -6243,10 +6255,6 @@ def Ty.namesSelfWithList (self : DeclRef) (args : List Ty) : List Ty → Bool
 
 end
 
-/-- Why a field of a structure may not have the name `field`. -/
-def structureNameRefusal (field : String) : String :=
-  s!"a field cannot have the name '{field}', which Lean declares for every structure; choose another name"
-
 def translateInterface (s : Span) (exported : Bool) (name : String) (typeParams : List String)
     (fields : List Field) : TM IR.Decl := do
   let name ← checkName s name
@@ -6267,9 +6275,7 @@ def translateInterface (s : Span) (exported : Bool) (name : String) (typeParams 
         reject f.span s!"'{field}' would hide the type parameter {field} in Lean; choose another name"
       let type ← translateFieldType f.span f.optional field f.type (translateType f.type)
       unless fieldTy 16 type do reject f.span "a field may not hold a function or a regular expression"
-      -- The structure leaves a tag field out, so a tag may have any name.
-      if IR.structureNames.contains field && !(type.lean matches .tag _) then
-        reject f.span (structureNameRefusal field)
+      checkStructureName f.span field type
       -- Lean's kernel accepts a structure that refers to itself only with
       -- its own type parameters, in order.
       unless type.namesSelfWith ⟨(← get).file, name⟩ (typeParams.map .param) do
