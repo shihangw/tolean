@@ -55,8 +55,16 @@ private def point := "type P struct {\n  X int\n  Y int\n  On bool\n}"
 #guard check point "if x == 0 { return -1 }; p := P{10 / x, 0, false}; return p.X" 5 2
 -- A struct with a field of another struct type.
 #guard refused "type Q struct { A int }\ntype R struct { Q Q }" "r := R{}; return r.Q.A"
--- Keys out of order, some keys missing, and struct equality.
-#guard refused point "p := P{Y: 1, X: 2, On: true}; return p.X"
+-- Keys out of order. A value with a check keeps the order of the source.
+#guard check point "p := P{Y: x, X: 2, On: true}; return p.X * 10 + p.Y" 5 25
+#guard check point "p := P{On: true, X: x}; return p.X" 5 5
+#guard refused point "p := P{Y: 1, X: 10 / x}; return p.X"
+#guard refused point "p := P{Y: 1, X: x, Y: 2}; return p.X"
+-- A field may not have a name that Lean declares for every structure. The
+-- proved path leaves the function to the string translation, which refuses it.
+#guard refused "type S struct { mk int }" "s := S{x}; return s.mk"
+#guard refused "type S struct { rec int }" "s := S{x}; return s.rec"
+#guard check "type S struct {\n  inj int\n  reprove int\n}" "s := S{reprove: 2, inj: x}; return s.inj * 10 + s.reprove" 4 42
 -- Embedded fields.
 #guard refused "type A struct { N int }\ntype B struct {\n  A\n  M int\n}" "b := B{}; return b.M"
 -- The printed update names the type of its base: Lean may elaborate

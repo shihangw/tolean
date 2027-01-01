@@ -559,6 +559,10 @@ func (g *gen) structLocal() {
 		lit = g.structName + "{}"
 	default:
 		keyed := g.chance(0.5)
+		// The keys may come in another order when no value can panic.
+		shuffled := keyed && g.chance(0.5)
+		saved := g.noDivide
+		g.noDivide = g.noDivide || shuffled
 		var parts []string
 		value := g.values()
 		for j, t := range g.structFields {
@@ -571,6 +575,10 @@ func (g *gen) structLocal() {
 				e = fmt.Sprintf("F%d: %s", j, e)
 			}
 			parts = append(parts, e)
+		}
+		g.noDivide = saved
+		if shuffled {
+			g.r.Shuffle(len(parts), func(i, j int) { parts[i], parts[j] = parts[j], parts[i] })
 		}
 		lit = g.structName + "{" + strings.Join(parts, ", ") + "}"
 	}
