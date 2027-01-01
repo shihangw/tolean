@@ -354,8 +354,8 @@ def Called (p : Program) (O : Nat → Prop) (m : Store) {S : Sigs} (b : Base p S
     (x : Core.Res Eval.Val Eval.Val) (y : Option (Except Panic (List TVal) × Store)) : Prop :=
   match x with
   | some (.ok v) => ∃ us m' vs ss E', y = some (.ok us, m') ∧ v = Eval.tupleVal (vs ++ ss.map (·.2)) ∧
-      Results p O m' rs vs us ∧ ss.map (·.1) = V ∧ Eval.setAll E ss = some E' ∧ State p b O m' Γ E' R ∧
-      Steady Γ R m m'
+      Results p O m' rs vs us ∧ ss.map (·.1) = V ∧ (∀ r ∈ ss, Readable r.2) ∧
+      Eval.setAll E ss = some E' ∧ State p b O m' Γ E' R ∧ Steady Γ R m m'
   | some (.error v) => ∃ e m', y = some (.error e, m') ∧ v = .panic e
   | none => True
 
@@ -404,7 +404,7 @@ theorem writer_agrees {q : Eval.Program} {f : Nat} (calls : CallsAgree p q S f) 
       · exact hc
       · obtain ⟨us, m₂, vs', ss', h, rfl, hr, hs, hk, ha⟩ := hc
         obtain ⟨E', h3, s₂⟩ := s₁.call hW hs hk ha
-        exact ⟨us, m₂, vs', ss', E', h, rfl, hr, hs.names, h3, s₂, s.steady hW.1 hm hk⟩
+        exact ⟨us, m₂, vs', ss', E', h, rfl, hr, hs.names, hs.readable, h3, s₂, s.steady hW.1 hm hk⟩
 
 /-- The struct of the variable `x`, at `c`, while a method changes it. The method can treat
 the addresses `O'` as those of variables. -/
@@ -521,8 +521,12 @@ theorem lender_agrees {q : Eval.Program} {f : Nat} (calls : CallsAgree p q S f) 
     · obtain ⟨e, m', h, hp⟩ := hc'
       exact ⟨e, m', grow h, hp⟩
     · obtain ⟨us, m₂, vs', xs', h, rfl, hr, hlent', hlen, same⟩ := hc'
+      have hread : Readable (.strct xs') := by
+        obtain ⟨_, _, _, _, hf⟩ := hlent'
+        exact .strct hf.readable
       exact ⟨us, m₂, vs', [(x, .strct xs')], E.set x (.strct xs'), grow h, rfl, hr.fewer hcop hsub, rfl,
-        by simp [Eval.setAll, hE], hend hlent' hlen same, fun y T' fs' ac r hy hr => by
+        by simpa using hread, by simp [Eval.setAll, hE], hend hlent' hlen same,
+        fun y T' fs' ac r hy hr => by
           obtain ⟨_, _, _, _, _, _, hr', hl, _⟩ := s.pointed hy
           cases hr.symm.trans hr'
           have hl₁ := load_var.mp (load_prefix hm hl)
@@ -646,7 +650,8 @@ theorem Called.ends {q : Eval.Program} {f : Nat} {Γ Γ' : Ctx} {R : Env} {e : E
     {g : Nat → List TVal → M (Flow × Env)} (h : ∃ n, Called p O m b V rs Γ E R (Eval.eval q f E e) (evalMulti p n R [e] m))
     (hx : xs ≠ []) (hl : xs.length = rs.length + V.length)
     (hz : z = Eval.withValues (Eval.assignValues q f E xs.length [e]) F) (hg : ∀ w, Mono (g · w))
-    (hf : ∀ us m' vs ss E', Results p O m' rs vs us → ss.map (·.1) = V → Eval.setAll E ss = some E' →
+    (hf : ∀ us m' vs ss E', Results p O m' rs vs us → ss.map (·.1) = V →
+      (∀ r ∈ ss, Readable r.2) → Eval.setAll E ss = some E' →
       State p b O m' Γ E' R → Steady Γ R m m' → ∃ n, Ends p b κ Γ Γ' R (F (vs ++ ss.map (·.2))) (g n us m')) :
     ∃ n, Ends p b κ Γ Γ' R z ((evalMulti p n R [e] >>= g n) m) := by
   subst hz
@@ -657,7 +662,7 @@ theorem Called.ends {q : Eval.Program} {f : Nat} {Γ Γ' : Ctx} {R : Env} {e : E
     refine run_error ⟨n, h⟩ ?_
     rw [Eval.assignValues, he]
     exact ⟨e', m', rfl, hp⟩
-  · obtain ⟨us, m', vs, ss, E', h, rfl, hr, hs, h1, h2, h3⟩ := h
+  · obtain ⟨us, m', vs, ss, E', h, rfl, hr, hs, hread, h1, h2, h3⟩ := h
     have hlen : (vs ++ ss.map (·.2)).length = xs.length := by
       have := congrArg List.length hs
       simp only [List.length_map] at this
@@ -667,7 +672,7 @@ theorem Called.ends {q : Eval.Program} {f : Nat} {Γ Γ' : Ctx} {R : Env} {e : E
       rw [e0] at hlen
       exact hx (List.eq_nil_of_length_eq_zero hlen.symm))]
     exact run_step Ends.stable (Le.of_succ fun n => (grows p n).evalMulti R _) hg ⟨n, h⟩
-      (hf us m' vs ss E' hr hs h1 h2 h3)
+      (hf us m' vs ss E' hr hs hread h1 h2 h3)
 
 /-- The statement `g(…)`. -/
 theorem expr_writer {q : Eval.Program} {f : Nat} (calls : CallsAgree p q S f) {Γ : Ctx} {R : Env}
@@ -684,7 +689,7 @@ theorem expr_writer {q : Eval.Program} {f : Nat} (calls : CallsAgree p q S f) {�
     (lhsNames_idents s₁ V)
   refine Called.ends hc (xs := List.replicate rs.length "_" ++ V) (by simp [hne])
     (by simp) (eval_assignCall q f E sp _ hlhs (by simp [hne]) fun h1 x hx => ?_)
-    (fun _ => fun _ => .refl _) fun us m' vs ss E' hr hs h1 h2 _ => ?_
+    (fun _ => fun _ => .refl _) fun us m' vs ss E' hr hs _ h1 h2 _ => ?_
   · have hp := List.length_pos_iff.mpr hne
     simp only [List.length_append, List.length_replicate] at h1
     have : rs.length = 0 := by omega
@@ -716,7 +721,7 @@ theorem assign_writer {q : Eval.Program} {f : Nat} (calls : CallsAgree p q S f) 
   have h2 : 2 ≤ (names ++ V).length := by rw [List.length_append]; omega
   refine Called.ends hc (xs := names ++ V) (by simp [hne])
     (by simp [hk, hT.1]) (eval_assignAll q f E sp _ (lhsNames_append hl (lhsNames_idents s₁ _)) h2)
-    (fun _ => fun _ => .refl _) fun us m' vs ss E' hr hs h1 h2 _ => ?_
+    (fun _ => fun _ => .refl _) fun us m' vs ss E' hr hs _ h1 h2 _ => ?_
   obtain ⟨hlen, m₂, E₂, h3, h4, s'⟩ := assign_all hp ht (hr.take hT.1 hT.2) h2
   refine ⟨0, ?_⟩
   rw [bindings_append (by rw [hr.length, hk, hT.1]), ← hs, bindings_names (hs ▸ hbl),
@@ -730,25 +735,16 @@ theorem assign_writer {q : Eval.Program} {f : Nat} (calls : CallsAgree p q S f) 
     rw [hs]
     exact hd _ (List.of_mem_zip (List.mem_filter.mp hr').1).1
 
-theorem lookup_mem {β : Type} : ∀ {E : List (String × β)} {r : String × β}, (E.map (·.1)).Nodup →
-    r ∈ E → E.lookup r.1 = some r.2
-  | (y, u) :: E, r, hd, hr => by
-    simp only [List.map_cons, List.nodup_cons] at hd
-    rcases List.mem_cons.mp hr with rfl | hr'
-    · simp
-    · have : r.1 ≠ y := fun e => hd.1 (e ▸ List.mem_map_of_mem hr')
-      simp [List.lookup_cons, beq_eq_false_iff_ne.mpr this, lookup_mem hd.2 hr']
-
 /-- Assign the variables `ss` from the names `ts`, which have their values. -/
 theorem exec_backs (q : Eval.Program) (f : Nat) (s : Span) : ∀ {ss : Eval.Env} {ts : List String}
-    {E E' : Eval.Env}, ts.length = ss.length → (∀ t ∈ ts, t ∉ ss.map (·.1)) →
+    {E E' : Eval.Env}, (∀ r ∈ ss, Readable r.2) → ts.length = ss.length → (∀ t ∈ ts, t ∉ ss.map (·.1)) →
       (∀ r ∈ ts.zip (ss.map (·.2)), E.lookup r.1 = some r.2) → Eval.setAll E ss = some E' →
         Eval.exec q f E (backs s (ss.map (·.1)) ts) = some (.normal E')
-  | [], [], E, E', _, _, _, h => by
+  | [], [], E, E', _, _, _, _, h => by
     cases h
     simp only [List.map_nil, backs]
     rw [Eval.exec]
-  | (x, v) :: ss, t :: ts, E, E', hl, hn, hv, h => by
+  | (x, v) :: ss, t :: ts, E, E', hread, hl, hn, hv, h => by
     rw [List.map_cons, backs, Eval.exec, Eval.execStmt]
     simp only [Eval.AssignKind.ofString?]
     eval_left
@@ -758,9 +754,10 @@ theorem exec_backs (q : Eval.Program) (f : Nat) (s : Span) : ∀ {ss : Eval.Env}
     | none => simp [hx] at h
     | some u =>
       simp only [hx, Option.bind_eq_bind, Option.bind_some] at h
-      simp only [Eval.evalIdent, h1, Core.Res.ok, Eval.withValue, Option.bind_eq_bind,
+      simp only [(hread _ List.mem_cons_self).evalIdent q h1, Eval.withValue, Option.bind_eq_bind,
         Option.bind_some, Option.pure_def]
-      refine exec_backs q f s (by simpa using hl) (fun t' ht hm => hn t' (by simp [ht]) (by simp [hm]))
+      refine exec_backs q f s (fun r hr => hread r (List.mem_cons_of_mem _ hr))
+        (by simpa using hl) (fun t' ht hm => hn t' (by simp [ht]) (by simp [hm]))
         (fun r hr => ?_) h
       rw [lookup_set_ne]
       · exact hv r (by simp only [List.map_cons, List.zip_cons_cons]; exact List.mem_cons_of_mem _ hr)
@@ -769,7 +766,8 @@ theorem exec_backs (q : Eval.Program) (f : Nat) (s : Span) : ∀ {ss : Eval.Env}
 
 /-- `a, b := g(…)` in `Spec/Eval.lean`, after the call. -/
 theorem define_backs (q : Eval.Program) (f : Nat) (s : Span) {names ts : List String} {vs : List Eval.Val}
-    {ss : Eval.Env} {E' : Eval.Env} {V : List String} (hs : ss.map (·.1) = V) (hh : S.Hides V names ts)
+    {ss : Eval.Env} {E' : Eval.Env} {V : List String} (hs : ss.map (·.1) = V) (hread : ∀ r ∈ ss, Readable r.2)
+    (hh : S.Hides V names ts)
     (hl : names.length = vs.length) (h : Eval.setAll E ss = some E') :
     Eval.exec q f (Eval.pushAll (Eval.bindings (names ++ ts) (vs ++ ss.map (·.2))) E)
       (backs s V ts) =
@@ -785,7 +783,7 @@ theorem define_backs (q : Eval.Program) (f : Nat) (s : Span) {names ts : List St
     exact (List.of_mem_zip hr).1
   have hfst : (ts.zip (ss.map (·.2))).map (·.1) = ts := List.map_fst_zip (by simp [hlen])
   rw [bindings_append hl, hz, ← hs]
-  refine exec_backs q f s hlen (fun t ht => hs ▸ (h4 t ht).2.1) (fun r hr => ?_) ?_
+  refine exec_backs q f s hread hlen (fun t ht => hs ▸ (h4 t ht).2.1) (fun r hr => ?_) ?_
   · rw [pushAll_eq, List.reverse_append, List.append_assoc, List.lookup_append,
       lookup_reverse (by rw [hfst]; exact h2), lookup_mem (by rw [hfst]; exact h2) hr]
     rfl
@@ -824,7 +822,7 @@ theorem define_writer (hw : p.impl.width = 64) {q : Eval.Program} {f : Nat} (cal
       if (names ++ ts).any (fun x => x != "_" && (E.lookup x).isSome) then none
       else Eval.exec q f (Eval.pushAll (Eval.bindings (names ++ ts) vs) E) (backs s₁ V ts))
     (by simp [h0]) (by simp [hk, hh.1]) ?_ (fun _ => fun _ => .refl _)
-    fun us m' vs ss E' hr hs h1 h2 _ => ?_
+    fun us m' vs ss E' hr hs hread h1 h2 _ => ?_
   · rw [Eval.exec, eval_defineAll q f E sp _ (lhsNames_append hl (lhsNames_idents s₁ _)) h2]
     rcases Eval.assignValues q f E _ _ with _ | _ | vs
     · rfl
@@ -834,7 +832,7 @@ theorem define_writer (hw : p.impl.width = 64) {q : Eval.Program} {f : Nat} (cal
   · dsimp only
     split
     · exact ⟨0, trivial⟩
-    · rw [define_backs q f s₁ hs hh (by rw [hr.length, hk]) h1]
+    · rw [define_backs q f s₁ hs hread hh (by rw [hr.length, hk]) h1]
       obtain ⟨h3, R', m₂, h4, s', he⟩ := define_all hw hl hk hc hd hn hr h2
       have hlen : ts.length = (ss.map (·.2)).length := by
         have := congrArg List.length hs
@@ -901,12 +899,12 @@ theorem append_one {α : Type} (as : List α) (b : α) (cs : List α) : (as ++ [
 
 /-- `x.f = r` in `Spec/Eval.lean`, for a variable `r`. -/
 theorem exec_setField (q : Eval.Program) (f : Nat) (sp sl sx s : Span) {x g r : String} {v : Eval.Val}
-    (hr : E.lookup r = some v) :
+    (hr : E.lookup r = some v) (hv : Readable v) :
     Eval.exec q f E [.assign sp "=" [.selector sl (.ident sx x) g] [.ident s r]] =
       (E.lookup x >>= fun old => Eval.setField old g v).map fun u => .normal (E.set x u) := by
   rw [Eval.exec, Eval.execStmt]
   eval_left
-  simp only [Eval.evalIdent, hr]
+  rw [hv.evalIdent q hr]
   cases E.lookup x with
   | none => rfl
   | some old => cases h : Eval.setField old g v <;> simp [Eval.withValue, h, Eval.exec]
@@ -924,21 +922,17 @@ theorem field_ends (q : Eval.Program) (fuel : Nat) (sp s₁ sl sx : Span) {x f r
   rcases define_ends q fuel sp s₁ e (lhsNames_append (lhsNames_idents s₁ [r]) (lhsNames_idents s₁ ts)) h2 V ts hx
     with ⟨E', rfl⟩ | ⟨v, rfl⟩
   · dsimp only at h
-    rcases hv : E'.lookup r with _ | v
-    · rw [Eval.exec, Eval.execStmt] at h
-      generalize Eval.eval q fuel E' (.ident s₁ r) = z at h
-      rcases z with _ | v | v
-      · simp [Eval.withValue] at h
-      · simp only [Eval.withValue, Option.bind_eq_bind, Option.bind_some, Option.some.injEq] at h
-        exact .inr ⟨v, h.symm⟩
-      · cases hE : E'.lookup x with
-        | none => simp [Eval.withValue, hE] at h
-        | some old =>
-          cases hz : Eval.setField old f v <;> simp [Eval.withValue, hE, hz, Eval.exec] at h
-          exact .inl ⟨_, h.symm⟩
-    · rw [exec_setField q fuel sp sl sx s₁ hv] at h
-      obtain ⟨_, _, rfl⟩ := Option.map_eq_some_iff.mp h
-      exact .inl ⟨_, rfl⟩
+    rw [Eval.exec, Eval.execStmt] at h
+    generalize Eval.eval q fuel E' (.ident s₁ r) = z at h
+    rcases z with _ | v | v
+    · simp [Eval.withValue] at h
+    · simp only [Eval.withValue, Option.bind_eq_bind, Option.bind_some, Option.some.injEq] at h
+      exact .inr ⟨v, h.symm⟩
+    · cases hE : E'.lookup x with
+      | none => simp [Eval.withValue, hE] at h
+      | some old =>
+        cases hz : Eval.setField old f v <;> simp [Eval.withValue, hE, hz, Eval.exec] at h
+        exact .inl ⟨_, h.symm⟩
   · exact .inr ⟨v, (Option.some.inj h).symm⟩
 
 theorem ret_ends (q : Eval.Program) (f : Nat) (sp : Span) {es : List Expr} (h0 : es ≠ [])
@@ -961,14 +955,16 @@ theorem two_names {K : String → Option Kind} {e : Expr} {ks : List Kind} {name
 
 /-- The variables that the function returns after its results. -/
 theorem State.given {Γ : Ctx} {R : Env} (s : State p b O m Γ E R) {W : List String} (h : S.start.Gives Γ W) :
-    ∃ ss : Eval.Env, ss.map (·.1) = W ∧ (∀ r ∈ ss, E.lookup r.1 = some r.2) ∧ ∀ {κ us}, b.Given O m κ us ss := by
+    ∃ ss : Eval.Env, ss.map (·.1) = W ∧ (∀ r ∈ ss, E.lookup r.1 = some r.2) ∧
+      (∀ r ∈ ss, Readable r.2) ∧ ∀ {κ us}, b.Given O m κ us ss := by
   rcases h with ⟨h, rfl⟩ | ⟨h, rfl⟩ | ⟨r, T, fs, h, hn, hx, rfl⟩
-  · exact ⟨[], rfl, by simp, fun {_ _} => Base.given_empty h⟩
+  · exact ⟨[], rfl, by simp, by simp, fun {_ _} => Base.given_empty h⟩
   · obtain ⟨ss, h1, h2⟩ := s.env.lookups h.1 h.2.1
     have h2 := h2 (List.prefix_refl m)
-    exact ⟨ss, h2.names, h1, fun {_ _} => (Base.given h.2.2).mpr h2⟩
+    exact ⟨ss, h2.names, h1, h2.readable, fun {_ _} => (Base.given h.2.2).mpr h2⟩
   · obtain ⟨us, ws, ts, a, c, hE, _, _, _, hu, hc, hf, _, hm⟩ := s.pointed hx
-    refine ⟨[(r, .strct us)], rfl, by simpa using hE, fun {_ _} => ?_⟩
+    refine ⟨[(r, .strct us)], rfl, by simpa using hE,
+      by simpa using (Readable.strct hf.readable), fun {_ _} => ?_⟩
     rw [Base.Given, hn, h]
     exact ⟨c, r, us, hm, rfl, ws, ts, hu, hc, hf⟩
 
@@ -1028,7 +1024,7 @@ theorem ret_writer {q : Eval.Program} {f : Nat} (calls : CallsAgree p q S f)
           (.ret sp (rs.map (.ident s₁) ++ W.map (.ident s₁)) :: rest)
         | x => x)
     (by simp [h0]) (by simp [hk, hh.1]) ?_ (fun _ => fun _ => .refl _)
-    fun us m' vs ss E' hr hs h1 s' _ => ?_
+    fun us m' vs ss E' hr hs hread h1 s' _ => ?_
   · rw [Eval.exec, eval_defineAll q f E sp _
       (lhsNames_append (lhsNames_idents s₁ _) (lhsNames_idents s₁ _)) h2]
     rcases Eval.assignValues q f E _ _ with _ | _ | vs
@@ -1042,7 +1038,7 @@ theorem ret_writer {q : Eval.Program} {f : Nat} (calls : CallsAgree p q S f)
     split
     · exact ⟨0, trivial⟩
     · have hlv : rs.length = vs.length := by rw [hr.length, hk]
-      rw [define_backs q f s₁ hs hh hlv h1]
+      rw [define_backs q f s₁ hs hread hh hlv h1]
       obtain ⟨h3, h4, h5, h6, h7⟩ := hh
       have hlen : ts.length = (ss.map (·.2)).length := by
         have := congrArg List.length hs
@@ -1055,9 +1051,14 @@ theorem ret_writer {q : Eval.Program} {f : Nat} (calls : CallsAgree p q S f)
       have hf₁ : (ts.zip (ss.map (·.2))).map (·.1) = ts := List.map_fst_zip (by omega)
       have hf₂ : (rs.zip vs).map (·.1) = rs := List.map_fst_zip (by omega)
       have hs₂ : (rs.zip vs).map (·.2) = vs := List.map_snd_zip (by omega)
-      obtain ⟨gs, hg, hgE, hgiven⟩ := s'.given hW
+      obtain ⟨gs, hg, hgE, hgread, hgiven⟩ := s'.given hW
+      have hreads : ∀ r ∈ rs.zip vs ++ gs, Readable r.2 := by
+        intro r hm
+        rcases List.mem_append.mp hm with hm | hm
+        · exact hr.readable _ (List.of_mem_zip hm).2
+        · exact hgread r hm
       have hids := evalIdents_lookup q (E := Eval.pushAll (ts.zip (ss.map (·.2)))
-          (Eval.pushAll (Eval.bindings rs vs) E')) (ss := rs.zip vs ++ gs) fun r hr => by
+          (Eval.pushAll (Eval.bindings rs vs) E')) (ss := rs.zip vs ++ gs) hreads fun r hr => by
         rw [pushAll_eq, pushAll_eq, hz, List.lookup_append, List.lookup_append]
         have skip : ∀ {bs : List (String × Eval.Val)}, r.1 ∉ bs.map (·.1) → bs.reverse.lookup r.1 = none :=
           fun h => lookup_none_of (by simpa using h)
