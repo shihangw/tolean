@@ -895,7 +895,10 @@ theorem translateRecord_ok {ex : Bool} {name : String} {key value : TypeExpr} {s
   cases hm : info.members.find? leanReserved.contains with
   | some _ => simp [hm] at h
   | none =>
-    simp only [hm, pure_bind, bind_ok, modify_ok, pure_ok] at h
+    cases hs : info.members.find? IR.structureNames.contains with
+    | some _ => simp [hm, hs] at h
+    | none =>
+    simp only [hm, hs, pure_bind, bind_ok, modify_ok, pure_ok] at h
     obtain ⟨_, _, rfl, rfl, rfl⟩ := h
     exact ⟨⟨rfl, rfl⟩, rfl, rfl, _, _, _, rfl⟩
 
@@ -1096,7 +1099,10 @@ theorem translateRecord_shape {ex : Bool} {name : String} {key value : TypeExpr}
   cases hm : info.members.find? leanReserved.contains with
   | some _ => simp [hm] at h
   | none =>
-    simp only [hm, pure_bind, bind_ok, modify_ok, pure_ok] at h
+    cases hs : info.members.find? IR.structureNames.contains with
+    | some _ => simp [hm, hs] at h
+    | none =>
+    simp only [hm, hs, pure_bind, bind_ok, modify_ok, pure_ok] at h
     obtain ⟨_, _, rfl, rfl, rfl⟩ := h
     exact ⟨_, rfl, rfl⟩
 

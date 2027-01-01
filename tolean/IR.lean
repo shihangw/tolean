@@ -1049,6 +1049,13 @@ structure Names where
 /-- What the output writes after `match` and before the value. -/
 def Names.matchBinder (names : Names) : String := if names.matchHyp then "_h' : " else ""
 
+/-- Names that Lean declares in the namespace of a structure, so that neither a
+field nor a method of a structure can have one. Quotes do not help: `«mk»` is
+the same name. -/
+def structureNames : List String :=
+  ["mk", "rec", "recOn", "casesOn", "noConfusion", "noConfusionType", "ctorIdx",
+    "_sizeOf_1", "_sizeOf_inst"]
+
 /-- A source identifier, in quotes when Lean would not read it as a name: a
 keyword, or a name with `$`, which TypeScript allows. -/
 def identName (name : String) : String :=

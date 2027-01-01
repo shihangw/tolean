@@ -1784,6 +1784,17 @@ def translateFieldType (span : Span) (optional : Bool) (field : String) (type : 
     else pure (Ty.optional type)
   return type
 
+/-- Why a field of a structure may not have the name `field`. -/
+def structureNameRefusal (field : String) : String :=
+  s!"a field cannot have the name '{field}', which Lean declares for every structure; choose another name"
+
+/-- Refuse a field of an interface or an object type that has a name that Lean
+declares for every structure. The structure leaves a tag field out, so a tag
+may have any name. -/
+def checkStructureName (span : Span) (field : String) (type : Ty) : TM Unit := do
+  if IR.structureNames.contains field && !(type.lean matches .tag _) then
+    reject span (structureNameRefusal field)
+
 mutual
 
 /-- The type of `t` in the subset. The output writes it as `Ty.lean`. -/
@@ -1958,6 +1969,7 @@ def translateInlineFields (seen : List String) : List TypeField → TM (List (St
     let name ← checkName span name true
     if seen.contains name then reject span s!"'{name}' is declared twice"
     let type ← translateFieldType span optional name type (translateType type)
+    checkStructureName span name type
     return (name, type) :: (← translateInlineFields (name :: seen) fields)
 termination_by structural fields => fields
 
@@ -6263,6 +6275,7 @@ def translateInterface (s : Span) (exported : Bool) (name : String) (typeParams 
         reject f.span s!"'{field}' would hide the type parameter {field} in Lean; choose another name"
       let type ← translateFieldType f.span f.optional field f.type (translateType f.type)
       unless fieldTy 16 type do reject f.span "a field may not hold a function or a regular expression"
+      checkStructureName f.span field type
       -- Lean's kernel accepts a structure that refers to itself only with
       -- its own type parameters, in order.
       unless type.namesSelfWith ⟨(← get).file, name⟩ (typeParams.map .param) do
@@ -6438,6 +6451,8 @@ def translateRecord (exported : Bool) (name : String) (key value : TypeExpr) :
   let type ← isolated (translateType value)
   if let some m := info.members.find? leanReserved.contains then
     reject key.span s!"name '{m}' is reserved in Lean, so it cannot name a field of the Record"
+  if let some m := info.members.find? IR.structureNames.contains then
+    reject key.span (structureNameRefusal m)
   let fields := info.members.map fun m => (m, type)
   modify fun c =>
     { c with structs := c.structs ++ [{ file := c.file, name, exported, fields, key := some info.ref }] }

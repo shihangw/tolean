@@ -698,13 +698,20 @@ def paramNames (fields : List Field) : List String :=
     | .mk _ [] _ _ => ["_"]
     | .mk _ names _ _ => names
 
+/-- The part of a path after its last `/`, or the whole path without one. It
+is found on the list of characters rather than with `String.splitOn`, which the
+kernel cannot reduce: a certificate of a package with an import then does not
+check. -/
+def lastPart (path : String) : String :=
+  String.ofList (path.toList.reverse.takeWhile (· != '/')).reverse
+
 /-- The last part of an import path, without the quotes of its literal. The
 quotes are dropped character by character rather than with `String.replace`.
 In Lean 4.30, `replace` with a string pattern compiles to a call of a
 standard library helper that the WebAssembly build of the library does not
 have, so the playground's translator would not link. -/
 def importName (raw : String) : String :=
-  String.ofList (((raw.splitOn "/").getLast?.getD raw).toList.filter (· != '"'))
+  String.ofList ((lastPart raw).toList.filter (· != '"'))
 
 /-- The quoted path of an import without its quotes, dropped character by
 character for the same reason as in `importName`. -/
@@ -788,7 +795,7 @@ def importBindings : Decl → List (String × String)
   | .gen (.mk _ _ specs) => specs.flatMap fun
     | .import _ raw alias =>
       let p := importPathOf raw
-      [(alias.getD ((p.splitOn "/").getLast?.getD p), p)]
+      [(alias.getD (lastPart p), p)]
     | _ => []
   | _ => []
 

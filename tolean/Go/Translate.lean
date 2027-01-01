@@ -123,6 +123,8 @@ structure TState where
   ns : String := ""
   /-- The type names that a field of the structure being written hides. -/
   hidden : List String := []
+  /-- The names that the function being written declares. -/
+  locals : List String := []
   cfg : Config
   file : String := ""
   scopes : List (List Local) := [[]]
@@ -509,29 +511,57 @@ partial def resolveType (e : Expr) : TM Ty := do
 /-- The Lean name of the package's type `n`. -/
 def typeText (n : String) : TM String := do
   let s ← get
-  return if s.hidden.contains n then s!"_root_.{s.ns}.{leanName n}" else leanName n
+  -- A local with the name of the type would capture it.
+  return if s.hidden.contains n || s.locals.contains n then s!"_root_.{s.ns}.{leanName n}" else leanName n
+
+/-- Names that the output uses. A local with such a name gets another one. -/
+def outputNames : List String :=
+  ["true", "false", "none", "some", "default", "pure", "decide", "Go", "Int", "Bool", "String",
+    "UInt8", "List", "Vector", "Sum", "Id", "Except", "ExceptT", "StateM", "Unit"]
+
+/-- A field or a method is in the namespace of its struct, and so is each
+method. One with the name of a Lean type or value that the output uses, such
+as `Int`, or of a declaration of the package would capture that name there.
+The output declares it `protected`, so that only `x.Int` and `T.Int` name it. -/
+def captures (pkg : Pkg) (name : String) : Bool :=
+  outputNames.contains name || pkg.types.any (·.name == name) ||
+    pkg.funcs.any (·.name == name) || pkg.values.any (·.name == name)
+
+/-- `protected ` when `f` is a method whose name would capture another. -/
+def methodMark (pkg : Pkg) (f : FuncDef) : String :=
+  match f.recv with
+  | some (_, t) => if captures pkg (f.name.drop (t.length + 1)).toString then "protected " else ""
+  | none => ""
 
 /-- The Lean name `lt` of the type `t`. A type of the package named `Int` cannot
 hide the basic type. -/
 def rootName (t : Ty) (lt : String) : String :=
-  if [Ty.int, .bool, .byte, .string].contains t then "_root_." ++ lt else lt
+  if [Ty.int, .bool, .byte, .string].contains t && !lt.startsWith "_root_." then "_root_." ++ lt
+  else lt
+
+/-- `name`, a name that the output takes from Lean, as `full` when a field of
+the structure that is being written or a type of the package has the name
+`head`. It would capture the name. -/
+def outside (head name : String) (full : String := "_root_." ++ name) : TM String := do
+  let s ← get
+  return if s.hidden.contains head || s.pkg.types.any (·.name == head) then full else name
 
 /-- The Lean type for `t`. `State` is the state type of the current function, for
 interface types. -/
 partial def leanType (t : Ty) : TM String := do
   match t with
-  | .int => return "Int"
-  | .bool => return "Bool"
-  | .string => return "String"
-  | .byte => return "UInt8"
-  | .error => return "Go.error"
-  | .context => return "Go.Context"
-  | .slice e => return s!"(List {← leanType e})"
-  | .array n e => return s!"(Vector {← leanType e} {n})"
+  | .int => outside "Int" "Int"
+  | .bool => outside "Bool" "Bool"
+  | .string => outside "String" "String"
+  | .byte => outside "UInt8" "UInt8"
+  | .error => outside "Go" "Go.error" "_root_.tolean.Go.error"
+  | .context => outside "Go" "Go.Context" "_root_.tolean.Go.Context"
+  | .slice e => return s!"({← outside "List" "List"} {← leanType e})"
+  | .array n e => return s!"({← outside "Vector" "Vector"} {← leanType e} {n})"
   | .localMap k v =>
     let part := fun t => do return rootName t (← leanType t)
     return s!"(_root_.List ({← part k} × {← part v}))"
-  | .tuple [] => return "Unit"
+  | .tuple [] => outside "Unit" "Unit"
   | .tuple ts => return "(" ++ " × ".intercalate (← ts.mapM leanType) ++ ")"
   | .named n =>
     match ← lookupType n with
@@ -544,7 +574,7 @@ partial def leanType (t : Ty) : TM String := do
       | [t] => t
       | ts => .tuple ts)
     return s!"({" → ".intercalate ((← ps.mapM leanType) ++ [r])})"
-  | .erased | .nil => return "Unit"
+  | .erased | .nil => outside "Unit" "Unit"
 
 /-- The underlying type of a named type, through aliases and definitions. -/
 partial def underlying (t : Ty) : TM Ty := do
@@ -576,14 +606,14 @@ def methodStruct? (t : Ty) : TM (Option String) := do
 partial def zeroOf (t : Ty) : TM String := do
   match ← underlying t with
   | .int => return "0"
-  | .bool => return "false"
+  | .bool => outside "false" "false" "_root_.Bool.false"
   | .string => return "\"\""
   | .byte => return "0"
-  | .error => return "(none : Go.error)"
+  | .error => return s!"({← outside "none" "none" "_root_.Option.none"} : {← leanType .error})"
   | .slice _ => return "[]"
-  | .array n e => return s!"(Vector.replicate {n} {← zeroOf e})"
+  | .array n e => return s!"({← outside "Vector" "Vector.replicate" "_root_.Vector.replicate"} {n} {← zeroOf e})"
   | .named n => return "({} : " ++ (← typeText n) ++ ")"
-  | _ => return "default"
+  | _ => outside "default" "default" "_root_.Inhabited.default"
 
 /-- The fields of a struct type, by name. -/
 def structFields (n : String) : TM (List (String × Ty)) := do
@@ -728,11 +758,6 @@ def lookupLocal (n : String) : TM (Option Local) := do
   for scope in (← get).scopes do
     if let some l := scope.find? (·.go == n) then return some l
   return none
-
-/-- Names that the output uses. A local with such a name gets another one. -/
-def outputNames : List String :=
-  ["true", "false", "none", "some", "default", "pure", "decide", "Go", "Int", "Bool", "String",
-    "UInt8", "List", "Vector", "Sum", "Id", "Except", "ExceptT", "StateM", "Unit"]
 
 /-- A Lean name that no local uses. Except for the own name of a Go local, it
 also avoids each name of the package. `base` can be a Lean name in quotes, and
@@ -1177,7 +1202,7 @@ partial def transComposite (s : Span) (tyExpr : Expr) (elts : List Expr) : TM (S
         | some (_, fty) => parts := parts.push s!"{leanName fname} := {← transExprAs v fty}"
         | none => fail s s!"'{tn}' has no field '{fname}'"
       | other => fail other.span "struct literals must name their fields"
-    return (s!"(\{ {", ".intercalate parts.toList} } : {leanName tn})", ty)
+    return (s!"(\{ {", ".intercalate parts.toList} } : {← typeText tn})", ty)
   | _ => fail s "this composite literal is not supported"
 
 partial def transPureCall (s : Span) (callee : Expr) (args : List Expr) : TM (String × Ty) := do
@@ -1205,7 +1230,7 @@ partial def transPureCall (s : Span) (callee : Expr) (args : List Expr) : TM (St
       -- A conversion to a named type with the same Lean type.
       let (x, _) ← transExpr args.head!
       let _ := td
-      return (s!"({x} : {leanName name})", .named name)
+      return (s!"({x} : {← typeText name})", .named name)
     if (← get).effectful.contains name then fail s s!"'{name}' has effects; call it in its own statement"
     if ((← get).mutating.lookup name).isSome then
       fail s s!"'{name}' writes to a slice argument; call it in its own statement"
@@ -2178,7 +2203,7 @@ partial def transAssign (depth : Nat) (s : Span) (op : String) (lhs rhs : List E
           maps := (field, t) :: maps
         modify fun st => { st with mapOwners := tn :: st.mapOwners }
         let l ← declare n (.named tn) (mapFields := maps)
-        return [indent depth s!"let mut {l.lean} : {leanName tn} := \{}"]
+        return [indent depth s!"let mut {l.lean} : {← typeText tn} := \{}"]
   | _, [.index _ obj key], [value] =>
     let some m ← mapPlace? obj | do
       let target := Expr.index s obj key
@@ -2293,6 +2318,11 @@ partial def transRange (mode : Mode) (depth : Nat) (s : Span) (op : Option Strin
       pure (xs, e)
   let st ← get
   let loopName := s!"{st.fnName}.loop{st.loopCount + 1}"
+  -- A local with the first part of the name would capture the first call, as in
+  -- `func sum(sum []int)`, where `sum.loop1` is then a field of the list. Lean
+  -- reads the short name as the function itself in the recursive calls.
+  let captured := st.locals.contains ((st.current.splitOn ".").headD "")
+  let loopRef := if captured then s!"_root_.{st.ns}.{loopName}" else loopName
   modify fun st => { st with loopCount := st.loopCount + 1 }
   -- The visible locals the body mentions, and those it assigns.
   let mentioned := stmtIdents body
@@ -2350,9 +2380,10 @@ partial def transRange (mode : Mode) (depth : Nat) (s : Span) (op : Option Strin
       s!"\{{leanName p} : Type} ") ++
     if st.inEffectful then s!"\{{st.stateVar} : Type} " else ""
   let fixedParams ← fixed.toList.mapM fun l => do return s!"({l.lean} : {← leanType l.ty})"
+  let unitTy ← leanType (.tuple [])
   let header := s!"def {loopName} {sigmaBinder}{" ".intercalate fixedParams} :\n    Int → List {← leanType elemTy} → " ++
     String.join (← written.toList.mapM fun l => do return s!"{← leanType l.ty} → ") ++
-    s!"{monad} (Sum {if written.isEmpty then "Unit" else writtenTy} {resTy})"
+    s!"{monad} (Sum {if written.isEmpty then unitTy else writtenTy} {resTy})"
   let ws := written.toList.map (·.lean)
   let nilCase := if ws.isEmpty then indent 1 s!"| _, [] => pure (.inl ())" else
     indent 1 s!"| _, [], {", ".intercalate ws} => pure (.inl {tupleOf ws})"
@@ -2363,7 +2394,8 @@ partial def transRange (mode : Mode) (depth : Nat) (s : Span) (op : Option Strin
   -- The call, and the locals it changed.
   let resultName ← freshName "loop"
   let args := " ".intercalate (fixedNames ++ ["0", xs] ++ ws)
-  let mut lines := [indent depth s!"match (← {loopCall} {args}) with",
+  let typeArgs := loopCall.drop loopName.length
+  let mut lines := [indent depth s!"match (← {loopRef}{typeArgs} {args}) with",
     indent depth s!"| .inr {resultName} => " ++ (match mode with
       | .top => s!"return {resultName}"
       | .loop .. => s!"return .inr {resultName}")]
@@ -2389,7 +2421,7 @@ def transType (td : TypeDef) : TM String := do
     let mut basic := true
     let mut names := []
     for (fname, ty) in structFieldNames fields do
-      if Pure.structureNames.contains fname then
+      if tolean.IR.structureNames.contains fname then
         fail ty.span s!"a field cannot have the name '{fname}', which Lean declares for every structure; choose another name"
       let t ← match ty with
         | .mapType pos k v => do
@@ -2406,7 +2438,12 @@ def transType (td : TypeDef) : TM String := do
       match ← underlying t with
       | .int | .bool | .string | .byte => pure ()
       | _ => basic := false
-      lines := lines ++ [s!"  {leanName fname} : {lt} := {← zeroOf t}"]
+      -- A method is in the namespace of its struct, where the field would
+      -- capture the name (`captures`).
+      let pkg := (← get).pkg
+      let method := pkg.funcs.any fun f => f.recv.any (·.2 == td.name)
+      let mark := if method && captures pkg fname then "protected " else ""
+      lines := lines ++ [s!"  {mark}{leanName fname} : {lt} := {← zeroOf t}"]
     modify fun s => { s with hidden := [] }
     return "\n".intercalate lines ++
       (if basic then "\nderiving Inhabited, DecidableEq" else "\nderiving Inhabited")
@@ -2415,12 +2452,17 @@ def transType (td : TypeDef) : TM String := do
     let stateVar := (← get).stateVar
     let mut lines := [s!"structure {leanName td.name} ({stateVar} : Type) where"]
     for (_, m) in used do
-      if Pure.structureNames.contains m then
+      if tolean.IR.structureNames.contains m then
         fail td.type.span s!"an interface method cannot have the name '{m}', which Lean declares for every structure; choose another name"
       let some (params, results) ← ifaceMethod td.name m | fail td.type.span s!"no method {m}"
+      -- A method is a field here, which hides a type with its name in its own
+      -- line and in the lines after it.
+      modify fun s => { s with hidden := m :: s.hidden }
       let ps ← params.mapM leanType
       let r ← leanType (resultTy results)
-      lines := lines ++ [s!"  {leanName m} : {String.join (ps.map (· ++ " → "))}StateM {stateVar} {r}"]
+      let stateM ← outside "StateM" "StateM"
+      lines := lines ++ [s!"  {leanName m} : {String.join (ps.map (· ++ " → "))}{stateM} {stateVar} {r}"]
+    modify fun s => { s with hidden := [] }
     return "\n".intercalate lines
   | other =>
     let t ← resolveType other
@@ -2465,6 +2507,10 @@ def transValue (v : ValueDef) (known : Option (Option Expr × Eval.Val) := none)
     | none => pure t
   return s!"def {leanName v.name} : {← leanType t} := {x}"
 
+/-- The names that a function declares: its receiver, parameters and locals. -/
+def FuncDef.declares (f : FuncDef) : List String :=
+  (f.recv.map (·.1)).toList ++ f.params.map (·.1) ++ Eval.Stmt.declares f.body
+
 def transFunc (f : FuncDef) : TM String := do
   let isEff := (← get).effectful.contains f.name
   let update := (← get).updating.contains f.name
@@ -2476,7 +2522,7 @@ def transFunc (f : FuncDef) : TM String := do
   modify fun s => { s with
     fnName := leanName f.name, loopCount := 0, current := f.name,
     shared := Uses.shared (keepsNoneIn (s.keepsNone.filter fun n => !f.params.any (·.1 == n))) f.body,
-    typeParams := f.typeParams }
+    typeParams := f.typeParams, locals := f.declares }
   unless positions.isEmpty do
     if (← get).cfg.roots.contains f.name then
       fail f.span "a root cannot write to its slice argument, because the result would not show the write"
@@ -2492,7 +2538,7 @@ def transFunc (f : FuncDef) : TM String := do
     if update then
       if isEff || r == "_" then fail f.span "unsupported pointer receiver update"
       modify fun st => { st with changed := [l] }
-    params := params.push s!"({l.lean} : {leanName t})"
+    params := params.push s!"({l.lean} : {← typeText t})"
   for p in f.typeParams do
     if (s.pkg.types.map (·.name) ++ s.pkg.values.map (·.name) ++ s.pkg.funcs.map (·.name)).contains p then
       fail f.span s!"the type parameter '{p}' hides a name of the package"
@@ -2535,8 +2581,8 @@ def transFunc (f : FuncDef) : TM String := do
     | some (_, t) => s!"{leanName t}.{leanName (f.name.drop (t.length + 1)).toString}"
     | none => leanName f.name
   let aux := (← get).aux
-  modify fun s => { s with aux := #[] }
-  let defText := s!"def {name} {sigma}{" ".intercalate params.toList} : {monad} := {open_}\n" ++
+  modify fun s => { s with aux := #[], locals := [] }
+  let defText := s!"{methodMark (← get).pkg f}def {name} {sigma}{" ".intercalate params.toList} : {monad} := {open_}\n" ++
     "\n".intercalate (rebinds ++ lines)
   return "\n\n".intercalate (aux.toList ++ [defText])
 
@@ -2700,7 +2746,7 @@ def translatePkg (pkg : Pkg) (cfg : Config) (ns : String) (sources : List String
   for f in funcs do
     let some (_, t) := f.recv | continue
     let m := f.name.drop (t.length + 1) |>.toString
-    if Pure.structureNames.contains m && types.any (fun td => td.name == t && td.type matches .structType ..) then
+    if tolean.IR.structureNames.contains m && types.any (fun td => td.name == t && td.type matches .structType ..) then
       throw s!"{f.file}:{f.span.start.line}:{f.span.start.col}: a method of a struct type cannot have the name '{m}', which Lean declares for every structure; choose another name"
   let effectful := findEffectful pkg reached
   let typeOrder := topoOrder (types.map (·.name)) (declDeps pkg)
@@ -2816,7 +2862,12 @@ def translatePkg (pkg : Pkg) (cfg : Config) (ns : String) (sources : List String
       let some n := next | continue
       let some f := funcs.find? (·.name == n) | continue
       match pure.find? (·.2.name == n) with
-      | some (d, _) => texts := texts.push (tolean.IR.Decl.print names d)
+      | some (d, _) =>
+        -- A local with the name of a type of the package would capture the
+        -- type, and the functions in the type's namespace.
+        let captured := f.declares.any fun x => pkg.types.any (·.name == x)
+        texts := texts.push (methodMark pkg f ++ tolean.IR.Decl.print
+          (if captured then { names with namespacePrefix := s!"_root_.{ns}." } else names) d)
       | none =>
         let text ← tryCatch (transFunc f) fun e => do
           -- The string translation may refuse the same function for a reason that
