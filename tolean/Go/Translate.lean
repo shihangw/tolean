@@ -2371,7 +2371,16 @@ partial def transAssign (depth : Nat) (s : Span) (op : String) (lhs rhs : List E
       return [indent depth s!"let {tupleOf binders.toList} ← {action}"] ++ after.toList
   match op with
   | ":=" | "=" =>
-    let vals ← rhs.mapM transExpr
+    if lhs.length != rhs.length then fail s "the number of values does not match"
+    let vals ← (lhs.zip rhs).mapM fun (l, r) => do
+      -- `nil` has no type of its own, so it takes the type of the local.
+      if let (.ident _ n, .ident _ "nil") := (l, r) then
+        if let some loc ← if op == ":=" then inCurrentScope n else lookupLocal n then
+          if (← transExpr r).2 == .nil then
+            let zero ← transExprAs r loc.ty
+            let text ← leanType loc.ty
+            return (if zero.startsWith "(" then zero else s!"({zero} : {text})", loc.ty)
+      transExpr r
     -- Go evaluates every value before it assigns the first target.
     if vals.length > 1 && (← lhs.anyM fun
         | .ident _ n => do
