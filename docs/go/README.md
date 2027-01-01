@@ -730,8 +730,8 @@ The check covers the whole package. If any function uses `make`, a map or
 another form of `append`, no pointer code in the package gets a certificate,
 even when that function is not a root. An `append` in a loop is one such
 form. So is `len` of anything but a local slice that the check accepts.
-Functions without pointers keep their usual theorems. A function that passes
-the check can also miss its value theorem. For example, two indexed writes
+A function that neither uses pointers nor calls code that does keeps its
+usual theorem. A function that passes the check can also miss its value theorem. For example, two indexed writes
 followed by a read get none
 ([#406](https://github.com/shihangw/tolean/issues/406)).
 
