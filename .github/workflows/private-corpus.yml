@@ -16,7 +16,7 @@ name: private-corpus
 
 on:
   pull_request_target:
-    types: [opened, synchronize, reopened]
+    types: [opened, synchronize, reopened, edited]
     branches: [main]
 
 permissions: {}
@@ -24,7 +24,10 @@ permissions: {}
 jobs:
   start:
     name: start the private test set
-    if: github.event.pull_request.head.repo.full_name == github.repository
+    # An edit counts only when it makes main the base of the pull request.
+    if: >-
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      (github.event.action != 'edited' || github.event.changes.base)
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     environment: private-corpus
