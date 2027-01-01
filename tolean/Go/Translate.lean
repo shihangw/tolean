@@ -1519,6 +1519,40 @@ partial def assignedNames (target : Expr → Option String) (called : Expr → L
     (i.toList ++ cs.flatMap fun (.mk _ _ body) => body).flatMap (assignedNames target called)
   | _ => []
 
+mutual
+
+/-- The locals that a `:=` in the statement assigns instead of declares,
+because the same block already declares them (Go specification, "Short
+variable declarations"). -/
+def redeclared : Stmt → List String
+  | .block _ ss => redeclaredIn [] ss
+  | .ifStmt _ _ _ b e => redeclared b ++ optRedeclared e
+  | .forStmt _ _ _ _ b => redeclared b
+  | .range _ _ _ _ _ b => redeclared b
+  | .switchStmt _ _ _ _ cs => clausesRedeclared cs
+  | .typeSwitch _ _ _ _ cs => clausesRedeclared cs
+  | _ => []
+
+def optRedeclared : Option Stmt → List String
+  | none => []
+  | some s => redeclared s
+
+/-- `redeclared` of the statements of one block, which already declares
+`seen`. -/
+def redeclaredIn (seen : List String) : List Stmt → List String
+  | [] => []
+  | s :: ss =>
+    let declares := match s with
+      | .assign .. | .decl .. => (Eval.Stmt.declares s).filter (· != "_")
+      | _ => []
+    declares.filter seen.contains ++ redeclared s ++ redeclaredIn (declares ++ seen) ss
+
+def clausesRedeclared : List CaseClause → List String
+  | [] => []
+  | .mk _ _ body :: cs => redeclaredIn [] body ++ clausesRedeclared cs
+
+end
+
 /-- The parameters of `f` whose type is an interface of the package. -/
 def ifaceParams (pkg : Pkg) (f : FuncDef) : List Bool :=
   f.params.map fun (_, ty) => match ty with
@@ -2516,7 +2550,12 @@ def transFunc (f : FuncDef) : TM String := do
   let update := (← get).updating.contains f.name
   let s ← get
   let positions := (s.mutating.lookup f.name).getD []
-  let assigned := assignedNames targetRoot (slicesInCall (← get).mutating) f.body ++ (if update then (f.recv.map (·.1)).toList else [])
+  let assigned := assignedNames targetRoot (slicesInCall (← get).mutating) f.body ++
+    (if update then (f.recv.map (·.1)).toList else []) ++
+    -- The parameters are in the block of the body.
+    redeclaredIn ((f.recv.map (·.1)).toList ++ f.params.map (·.1)) (match f.body with
+      | .block _ ss => ss
+      | other => [other])
   let updated := assignedNames targetRoot (updatedByCall (← get).pkg (← get).updating) f.body
   modify fun s => { s with file := f.file, scopes := [[]], used := f.typeParams.map leanName ++ s.pkg.values.map (leanName ·.name), changed := [] }
   modify fun s => { s with
