@@ -218,6 +218,10 @@ the checks that this model replaces.
 5. **The owner form.** One ownership inference replaces the checks for
    maps, pointers and slices. Certificates against the store cover it, and
    these constructs move to the proved path.
+   Methods with a pointer receiver and local pointers are on the proved path
+   now, but no theorem covers the pass that rewrites them yet. The
+   [record on pointer receivers](../decisions/2026-12-31-go-pointer-receivers.md)
+   gives the order of the remaining work.
 6. **The world and errors.** Calls on an interface parameter become proved
    state steps. Errors get an identity. The standard library is an
    allow-list whose entries cite their documentation.
@@ -240,7 +244,9 @@ list gives the same result, including the zero value for a missing key.
 
 ## Local pointers
 
-Ordinary translation gives each local pointer a struct of its own. A method
+`tolean/Go/Translate/Pointers.lean` gives each local pointer a struct of its
+own, and the string translation does the same for the functions that this pass
+leaves out. A method
 that changes its receiver returns the new struct after its results. This is
 correct because no second name can reach the struct: a copy of the pointer is
 refused, a function can return only a new struct, and an interface argument

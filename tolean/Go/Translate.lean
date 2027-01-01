@@ -1,4 +1,6 @@
+import tolean.Go.Syntax.Names
 import tolean.Go.Syntax.Parser
+import tolean.Go.Translate.Pointers
 import tolean.Go.Translate.Pure
 import tolean.Go.Translate.Uses
 
@@ -279,54 +281,6 @@ def Pkg.importsAs (pkg : Pkg) (file q path : String) : Bool :=
   (((pkg.imports.lookup file).getD []).lookup q) == some path
 
 /-! ## Walking the syntax tree -/
-
-mutual
-
-partial def exprIdents : Expr → List String
-  | .ident _ n => [n]
-  | .lit .. => []
-  | .composite _ ty elts => (ty.map exprIdents).getD [] ++ elts.flatMap exprIdents
-  | .keyValue _ k v => exprIdents k ++ exprIdents v
-  | .paren _ e | .star _ e | .unary _ _ e | .sliceType _ e | .ellipsis _ e => exprIdents e
-  | .selector _ e n => n :: exprIdents e
-  | .index _ a b | .binary _ _ a b | .arrayType _ a b | .mapType _ a b =>
-    exprIdents a ++ exprIdents b
-  | .sliceExpr _ e lo hi => exprIdents e ++ (lo.map exprIdents).getD [] ++ (hi.map exprIdents).getD []
-  | .call _ f args _ => exprIdents f ++ args.flatMap exprIdents
-  | .structType _ fs | .interfaceType _ fs => fs.flatMap fieldIdents
-  | .funcType _ ps rs => ps.flatMap fieldIdents ++ (rs.getD []).flatMap fieldIdents
-  | .typeAssert _ e t => exprIdents e ++ (t.map exprIdents).getD []
-  | .funcLit _ t b => exprIdents t ++ stmtIdents b
-
-partial def fieldIdents : Field → List String
-  | .mk _ _ ty tag => exprIdents ty ++ (tag.map exprIdents).getD []
-
-partial def stmtIdents : Stmt → List String
-  | .block _ ss => ss.flatMap stmtIdents
-  | .expr _ e | .deferStmt _ e => exprIdents e
-  | .assign _ _ l r => l.flatMap exprIdents ++ r.flatMap exprIdents
-  | .incDec _ _ e => exprIdents e
-  | .decl _ (.mk _ _ specs) => specs.flatMap fun
-    | .value _ _ t vs => (t.map exprIdents).getD [] ++ vs.flatMap exprIdents
-    | .type _ _ t _ => exprIdents t
-    | .import .. => []
-  | .ret _ es => es.flatMap exprIdents
-  | .brk _ | .cont _ => []
-  | .ifStmt _ i c b e =>
-    (i.map stmtIdents).getD [] ++ exprIdents c ++ stmtIdents b ++ (e.map stmtIdents).getD []
-  | .forStmt _ i c p b =>
-    (i.map stmtIdents).getD [] ++ (c.map exprIdents).getD [] ++ (p.map stmtIdents).getD [] ++
-      stmtIdents b
-  | .range _ _ k v x b =>
-    (k.map exprIdents).getD [] ++ (v.map exprIdents).getD [] ++ exprIdents x ++ stmtIdents b
-  | .switchStmt _ i t _ cs =>
-    (i.map stmtIdents).getD [] ++ (t.map exprIdents).getD [] ++ cs.flatMap caseIdents
-  | .typeSwitch _ i g _ cs => (i.map stmtIdents).getD [] ++ stmtIdents g ++ cs.flatMap caseIdents
-
-partial def caseIdents : CaseClause → List String
-  | .mk _ es body => (es.getD []).flatMap exprIdents ++ body.flatMap stmtIdents
-
-end
 
 /-- Every name a declaration mentions, for the dependency closure. -/
 def FuncDef.idents (f : FuncDef) : List String :=
@@ -2946,7 +2900,8 @@ def translate (files : List (String × String)) (cfg : Config) (ns : String) : E
       | .ident name => some name
       | _ => none
     | .error _ => []
-  translatePkg pkg cfg ns (files.map (·.1)) idents (parsed.flatMap (·.2.decls))
+  -- The proved path reads the pointers in the owner form.
+  translatePkg pkg cfg ns (files.map (·.1)) idents (Pointers.lower (parsed.flatMap (·.2.decls)))
 
 /-- The exported top-level functions of a package: the default roots. -/
 def exportedFunctions (files : List (String × String)) : Except String (List String) := do

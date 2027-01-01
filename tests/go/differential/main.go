@@ -33,8 +33,10 @@
 // of functions declared earlier; package-level constants, typed and
 // untyped, alone and in groups, and package-level variables that no
 // function changes; a struct type per program, with locals from
-// positional, keyed and empty literals, field reads and field writes, and
+// positional, keyed and empty literals, field reads and field writes,
 // calls of methods with a value receiver that read a field; and
+// calls of methods with a pointer receiver that change a field, on a struct
+// local, on p := &S{…} and on p := NewS(…); and
 // slice locals of the basic types from literals, `var xs []T` and
 // make([]T, 0, c), with xs = append(xs, …), len(xs), xs[i] and xs[a:][i],
 // which panic when i or a is out of range, and slices of slices [][]T from
@@ -124,6 +126,8 @@ type local struct {
 	elem ty
 	// A slice of slices of elem.
 	nested  bool
+	// A pointer to a struct that nothing else points to.
+	pointer bool
 	used    bool
 	mutable bool
 }
@@ -154,6 +158,9 @@ type gen struct {
 	structFields []ty
 	// The fields that a method SGj of the struct type S reads, by index.
 	structMethods []int
+	// The program has pointers: the methods SPj, SVj and SRj of the struct
+	// type S, whose receiver is a pointer, and the function NewS.
+	pointers bool
 	next          int
 	// Inside a loop, a string assignment reads no string local and calls
 	// nothing, so that a string cannot double on each iteration.
@@ -356,7 +363,7 @@ func (g *gen) variables(p int) {
 // structType declares the program's struct type, or none. Its fields are
 // F0, F1, … with basic types.
 func (g *gen) structType(p int) {
-	g.structName, g.structFields, g.structMethods = "", nil, nil
+	g.structName, g.structFields, g.structMethods, g.pointers = "", nil, nil, false
 	if g.chance(0.4) {
 		return
 	}
@@ -386,6 +393,114 @@ func (g *gen) structType(p int) {
 		g.line("}")
 		g.line("")
 	}
+	// Certificates have no theorem for pointers yet.
+	if os.Getenv("TOLEAN_CERTIFY_ONLY") != "1" && g.chance(0.6) {
+		g.pointerMethods()
+	}
+}
+
+// pointerMethods declares the methods with a pointer receiver, and NewS,
+// which returns a pointer to a new struct. For each field, SPj changes it and
+// returns its old value, SVj calls SPj and has no result, and SRj reads it.
+func (g *gen) pointerMethods() {
+	g.pointers = true
+	n := g.structName
+	for j, t := range g.structFields {
+		g.line("func (r *%s) %sP%d(x %s) %s {", n, n, j, t, t)
+		g.line("\told := r.F%d", j)
+		switch {
+		case t.isInt() && g.chance(0.3):
+			g.line("\tif x > old {")
+			g.line("\t\tr.F%d++", j)
+			g.line("\t\treturn x")
+			g.line("\t}")
+			g.line("\tr.F%d -= x", j)
+		case t.isInt() && g.chance(0.5), t == tString && g.chance(0.5):
+			g.line("\tr.F%d += x", j)
+		default:
+			g.line("\tr.F%d = x", j)
+		}
+		g.line("\treturn old")
+		g.line("}")
+		g.line("")
+		g.line("func (r *%s) %sV%d(x %s) {", n, n, j, t)
+		switch g.pick(3) {
+		case 0:
+			g.line("\tr.%sP%d(x)", n, j)
+		case 1:
+			g.line("\ty := r.%sP%d(x)", n, j)
+			g.line("\tif y != x {")
+			g.line("\t\tr.%sP%d(y)", n, j)
+			g.line("\t}")
+		default:
+			g.line("\tif r.F%d == x {", j)
+			g.line("\t\treturn")
+			g.line("\t}")
+			g.line("\tr.F%d = r.%sP%d(x)", j, n, j)
+		}
+		g.line("}")
+		g.line("")
+		g.line("func (r *%s) %sR%d() %s { return r.F%d }", n, n, j, t, j)
+		g.line("")
+	}
+	g.line("func New%s(x %s) *%s {", n, g.structFields[0], n)
+	if g.chance(0.5) {
+		g.line("\treturn &%s{F0: x}", n)
+	} else {
+		g.line("\tr := &%s{}", n)
+		g.line("\tr.%sV0(x)", n)
+		g.line("\treturn r")
+	}
+	g.line("}")
+	g.line("")
+}
+
+// pointerRoots is the names of the declarations of pointerMethods.
+func (g *gen) pointerRoots() []string {
+	var out []string
+	for j := range g.structFields {
+		for _, m := range []string{"P", "V", "R"} {
+			out = append(out, fmt.Sprintf("%s.%s%s%d", g.structName, g.structName, m, j))
+		}
+	}
+	return append(out, "New"+g.structName)
+}
+
+// changingCall returns a call that changes a struct local, through its
+// address or through a pointer, and the type of its result.
+func (g *gen) changingCall() (string, ty, bool) {
+	ss := g.visible(tStruct, false)
+	if !g.pointers || g.inLoop || len(ss) == 0 {
+		return "", 0, false
+	}
+	j := g.pick(len(g.structFields))
+	t := g.structFields[j]
+	e, _ := g.expr(t, 2)
+	return fmt.Sprintf("%s.%sP%d(%s)", ss[g.pick(len(ss))].name, g.structName, j, e), t, true
+}
+
+// pointerStmt writes a statement that calls a method with a pointer receiver.
+func (g *gen) pointerStmt() bool {
+	e, t, ok := g.changingCall()
+	if !ok {
+		return false
+	}
+	switch g.pick(4) {
+	case 0:
+		g.line("%s", e)
+	case 1:
+		g.line("%s", strings.Replace(e, g.structName+"P", g.structName+"V", 1))
+	case 2:
+		if vs := g.visible(t, true); len(vs) > 0 {
+			g.line("%s = %s", vs[g.pick(len(vs))].name, e)
+			return true
+		}
+		fallthrough
+	default:
+		l := g.declare(t)
+		g.line("%s := %s", l.name, e)
+	}
+	return true
 }
 
 // fields returns the fields `v.Fj` of type t of the struct locals in scope.
@@ -405,6 +520,13 @@ func (g *gen) fields(t ty) []string {
 				out = append(out, fmt.Sprintf("%s.%sG%d()", l.name, g.structName, j))
 			}
 		}
+		if g.pointers {
+			for j, ft := range g.structFields {
+				if ft == t {
+					out = append(out, fmt.Sprintf("%s.%sR%d()", l.name, g.structName, j))
+				}
+			}
+		}
 	}
 	return out
 }
@@ -417,6 +539,14 @@ func (g *gen) structLocal() {
 		return
 	}
 	var lit string
+	if g.pointers && g.chance(0.3) {
+		e, _ := g.expr(g.structFields[0], 1)
+		l := &local{name: g.fresh(), t: tStruct, used: true, pointer: true}
+		g.line("%s := New%s(%s)", l.name, g.structName, e)
+		g.locals = append(g.locals, l)
+		g.setField(l)
+		return
+	}
 	switch g.pick(4) {
 	case 3:
 		// No literal, so that no local is read and left unused.
@@ -453,6 +583,10 @@ func (g *gen) structLocal() {
 		lit = g.structName + "{" + strings.Join(parts, ", ") + "}"
 	}
 	l := &local{name: g.fresh(), t: tStruct, used: true}
+	if g.pointers && g.chance(0.4) {
+		l.pointer = true
+		lit = "&" + lit
+	}
 	g.line("%s := %s", l.name, lit)
 	g.locals = append(g.locals, l)
 	g.setField(l)
@@ -604,7 +738,14 @@ func (g *gen) expr(t ty, depth int) (string, bool) {
 		return "(" + a + " + " + b + ")", ca && cb
 	default:
 		// `==` or `!=` on two struct locals, or on one and the zero struct.
-		if ss := g.visible(tStruct, false); len(ss) > 0 && g.chance(0.15) {
+		var ss []*local
+		for _, l := range g.visible(tStruct, false) {
+			// The proved path refuses the comparison of two pointers.
+			if !l.pointer {
+				ss = append(ss, l)
+			}
+		}
+		if len(ss) > 0 && g.chance(0.15) {
 			a := ss[g.pick(len(ss))].name
 			b := g.structName + "{}"
 			if g.chance(0.5) {
@@ -1108,6 +1249,9 @@ func (g *gen) stmts(n, depth int) {
 				g.line("var %s %s = %s", l.name, t, e)
 			}
 		case 2, 3:
+			if g.pointers && g.chance(0.4) && g.pointerStmt() {
+				continue
+			}
 			// The proved counted loop leaves out slice locals.
 			if !g.inLoop && g.chance(0.15) {
 				g.sliceLocal()
@@ -1603,7 +1747,17 @@ func (g *gen) returning(t ty, depth int) {
 		g.multiReturn()
 	default:
 		e, ok := "", false
-		if g.chance(0.2) {
+		if g.pointers && g.chance(0.4) {
+			used, panics := g.usedSet(), g.panics
+			if c, ct, found := g.changingCall(); found && ct == t {
+				e, ok = c, true
+			} else {
+				// The call is not in the program, so what it reads is not used.
+				g.restoreUsed(used)
+				g.panics = panics
+			}
+		}
+		if !ok && g.chance(0.2) {
 			e, ok = g.panicking(t)
 		}
 		if !ok {
@@ -2387,6 +2541,9 @@ func check(seed int64, programs int) (err error) {
 		for _, j := range g.structMethods {
 			order = append(order, fmt.Sprintf("%s.%sG%d", g.structName, g.structName, j))
 		}
+		if g.pointers {
+			order = append(order, g.pointerRoots()...)
+		}
 		for j := range 1 + g.pick(4) {
 			f := fn{name: fmt.Sprintf("P%dF%d", p, j), result: allTypes[g.pick(len(allTypes))]}
 			if g.chance(0.25) {
@@ -2614,7 +2771,7 @@ calls = append(calls, c)
 	// every call in the interpreter and in the IR, and one that runs every
 	// call of the translation. Each prints every disagreement and fails.
 	var l strings.Builder
-	l.WriteString("import tolean.Go.Spec.Basic\nimport tolean.Go.Syntax.Parser\nimport tolean.Go.Proof.Package\nimport tolean.Go.Spec.Run\n")
+	l.WriteString("import tolean.Go.Spec.Basic\nimport tolean.Go.Syntax.Parser\nimport tolean.Go.Proof.Package\nimport tolean.Go.Spec.Run\nimport tolean.Go.Translate.Pointers\n")
 	l.WriteString(body)
 	l.WriteString("\nopen tolean.Go\n\n")
 	fmt.Fprintf(&l, "def source : String := %s\n\n", leanString(source))
@@ -2692,9 +2849,12 @@ def plain : Eval.Val → String
 
 `)
 	l.WriteString(`#eval show IO Unit from do
-  let decls ← match Syntax.parse source with
+  let original ← match Syntax.parse source with
     | .ok file => pure file.decls
     | .error _ => throw (IO.userError "tolean cannot parse gen.go")
+  -- The interpreter and the IR run the owner form. The interpreter over the
+  -- store runs the program as it is, with real pointers.
+  let decls := Pointers.lower original
   let program := Eval.program decls
   let out := Pure.translateFuncs decls order
   let known := out.map (·.2)
@@ -2716,7 +2876,7 @@ def plain : Eval.Val → String
     | some (.error v) => s!"panic {repr v}"
     | none => "no result"
   -- The interpreter over the store takes each argument with its type.
-  let stored := Run.program {} decls
+  let stored := Run.program {} original
   let basic : Eval.Val → Option Memory.Val
     | .int i => some (.int i)
     | .bool b => some (.bool b)
