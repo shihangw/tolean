@@ -45,6 +45,16 @@ jobs:
       - uses: ./.github/actions/lean-build
         with:
           save: true
+      # The private test set, in another repository, cannot read the cache. It
+      # takes this copy instead, so that it does not build Lean again.
+      - name: Pack the build
+        run: tar -I 'zstd -T0' --exclude=.lake/certificate-check -cf "$RUNNER_TEMP/lake-build.tar.zst" .lake
+      - uses: actions/upload-artifact@v4
+        with:
+          name: lake-build
+          path: ${{ runner.temp }}/lake-build.tar.zst
+          compression-level: 0
+          retention-days: 3
 
   # In each check job, every step runs in the flake's dev shell: Lean, Node,
   # pnpm, Go, PostgreSQL and Graphviz at the pinned versions. Each job
