@@ -9,34 +9,45 @@
 # starts nothing for a pull request from a fork. A maintainer reads its code
 # first and then starts the run by hand. AGENTS.md describes it.
 #
-# It runs as the workflow on main and never checks out the pull request. The
-# token is in an environment that only main can use, so a pull request cannot
-# read it with a changed workflow.
+# It starts when ci.yml starts for a pull request. This event runs the workflow
+# on main, and nothing here checks out the pull request. The token is in an
+# environment that only main can use, so a pull request cannot read it with a
+# changed workflow. GitHub blocks `pull_request_target`, which would fit better,
+# on public repositories. ci.yml does not run when only the base of a pull request
+# changes, so start the run by hand then, or push.
 name: private-corpus
 
 on:
-  pull_request_target:
-    types: [opened, synchronize, reopened, edited]
-    branches: [main]
+  workflow_run:
+    workflows: [ci]
+    types: [requested]
 
 permissions: {}
 
 jobs:
   start:
     name: start the private test set
-    # An edit counts only when it makes main the base of the pull request.
     if: >-
-      github.event.pull_request.head.repo.full_name == github.repository &&
-      (github.event.action != 'edited' || github.event.changes.base)
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.head_repository.full_name == github.repository
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     environment: private-corpus
     steps:
       - env:
           # It can start workflows in shihangw/tolean-internal, and nothing else.
-          GH_TOKEN: ${{ secrets.TOLEAN_INTERNAL_TOKEN }}
-          PULL: ${{ github.event.pull_request.number }}
-          HEAD: ${{ github.event.pull_request.head.sha }}
-        run: >-
-          gh workflow run check.yml --repo shihangw/tolean-internal --ref main
-          -f pull="$PULL" -f head="$HEAD"
+          GH_TOKEN: ${{ secrets.TOLEAN_INTERNAL_ACTION_TOKEN }}
+          HEAD: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          count=$(jq '.workflow_run.pull_requests | length' "$GITHUB_EVENT_PATH")
+          if [ "$count" = 0 ]; then
+            echo "::error::GitHub named no pull request for $HEAD, so start the run by hand"
+            exit 1
+          fi
+          jq -r '.repository.id as $here | .workflow_run.pull_requests[]
+            | select(.base.ref == "main" and .base.repo.id == $here) | .number' \
+            "$GITHUB_EVENT_PATH" > pulls
+          while read -r pull; do
+            gh workflow run check.yml --repo shihangw/tolean-internal --ref main \
+              -f pull="$pull" -f head="$HEAD"
+          done < pulls
