@@ -569,8 +569,8 @@ form before the proved path reads the package. It also writes a local
 `p := &T{…}` as a struct, and a function that returns a new `*T` as one that
 returns a `T`. It accepts a pointer only when no second name can reach the
 struct, as the [decision record](../decisions/2026-12-31-go-pointer-receivers.md)
-explains. No theorem covers the pass yet, so a certificate leaves out each
-function that it changes. The random test described below compares the output
+explains. The kernel checks the pass when it certifies an entry function
+in the [supported subset](../plans/go-proofs.md#local-pointers). The random test described below compares the output
 with Go and with an interpreter that has real pointers.
 
 The proved path also accepts a counted loop at any position in a body:
@@ -702,6 +702,30 @@ So when Lean accepts the certificate, the printed function returns what the
 interpreter returns for the same call, or has the same kind of panic, in every
 order `late`. The parser stays trusted. It is a `partial def`, so the kernel cannot run it, and
 the certificate cannot check that `decls` is what the source says.
+
+For a package with pointers, `--certify` and `"certify": true` in `tolean.json`
+ask the kernel to check the pointer pass too. The package must have at
+least one pointer method or constructor. A local pointer alone does not
+qualify. The check covers one struct with `int`, `bool` or `string` fields. A local can start with `p := &T{}` or a
+constructor call. The code can use branches and early returns but not loops
+or pointer copies. The [plan](../plans/go-proofs.md#local-pointers) gives the
+full limits.
+
+For each covered entry `F` that needs the pass, `F_cert` relates the printed function
+to the store interpreter in `tolean.Go.Spec.Run` on the original declarations.
+The theorem uses the order from left to right. For inputs whose integers
+fit in 64 signed bits, the interpreter returns the same value or raises the
+same panic with some fuel. The all-orders theorem about the owner form
+is available as `owner.F_cert`. Independent functions keep their usual
+all-orders theorem on the original tree, without bounds on integer inputs.
+
+The manifest lists only the theorems about the original declarations.
+For the store theorem, read `Matches` in `Go/Certify/Pointer.lean` alongside
+`Returns` in `Go/Proof/RunExpr.lean` and `Has` and `InRange` in
+`Go/Proof/RunEval.lean`. The certificate checks the entry signatures once
+for the package. The command prints a `no theorem` line for each method,
+constructor or other reached function without a source theorem. If the
+package fails the check, pointer code has no certificate.
 
 The link proof composes equations for the individual Go operations. An
 index of an encoded slice encodes the native element, and a write encodes

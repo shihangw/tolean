@@ -174,7 +174,7 @@ def certifyGoAfterTranslate (cfg : Go.Translate.Config) (sources : List (String 
       IO.eprintln s!"{name}: no theorem: {reason}"
     Chain.recordCertificate (output ++ ".chain.json") path (ns ++ "Cert") (ns ++ "Cert")
       (c.covered.map fun f => (f, s!"{ns}Cert.{f}_cert")) c.all (parserProved := false)
-      (semantics := Go.Certify.semantics)
+      (semantics := Go.Certify.semantics) (storeEntries := c.storeEntries)
     return 0
   | .error message =>
     IO.eprintln message

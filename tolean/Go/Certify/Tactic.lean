@@ -241,6 +241,8 @@ open Lean Meta in
 /-- `wrap64` of an integer literal is a literal, so that a condition on
 constants alone decides itself instead of splitting the proof (#410). -/
 dsimproc reduceWrap64 (tolean.Go.wrap64 _) := fun e => do
+  -- The simplifier can also visit the function before it has an argument.
+  unless e.isAppOfArity ``tolean.Go.wrap64 1 do return .continue
   let some n ← getIntValue? e.appArg! | return .continue
   return .done (toExpr (tolean.Go.wrap64 n))
 

@@ -72,7 +72,7 @@ that the specification gives it. Each one is a bug under the first rule.
 
 "Proved" means that the proved path translates the construct and
 `translate_sound` covers it. "Unproved" includes code that only the string
-translation writes and pointer code that still lacks a certificate. A section
+translation writes and pointer code outside the checked subset. A section
 that the audit did not probe says so.
 
 | Section | Proved | Unproved | Refused or missing |
@@ -103,7 +103,7 @@ that the audit did not probe says so.
 | Address operators | | `&T{…}` into a local | Everything else |
 | Conversions | To a named string or integer type, between `int` and `int64`, and a byte of a string to `int64` | | The other numeric types, and between strings, bytes and runes |
 | Order of evaluation | [Every order](../decisions/2026-12-23-go-any-order.md) of the operands that Go leaves open | | Two operands that can panic in different ways |
-| Assignment statements | Locals, fields, tuples, `xs[i] = e`, `op=` on locals | `op=` through a pointer, `y.f = x.m()` for a method that changes `x` | A tuple assignment to elements |
+| Assignment statements | Locals, fields, tuples, `xs[i] = e`, `op=` on locals, `op=` through a pointer and `y.f = x.m()` for a changing method in the checked subset | Other pointer writes | A tuple assignment to elements |
 | If and switch statements | `if`, expression switches with lists and `default` | | `fallthrough`, type switches |
 | For statements | Counted loops and the listed condition loop | A counted loop inside a counted loop | Other condition loops, `for {}` |
 | For statements with range clause | A slice, in all three forms | | An integer, a string, an array, a map, a channel, a function |
@@ -220,8 +220,8 @@ the checks that this model replaces.
    maps, pointers and slices. Certificates against the store cover it, and
    these constructs move to the proved path.
    For the subset below, `PointerPass.lower_agrees` checks the actual output
-   of `Pointers.lower` against the hypotheses of `calls_agree`. The next step
-   is to use this check in the certificate command. See the
+   of `Pointers.lower` against the hypotheses of `calls_agree`. The kernel
+   repeats this check in each pointer certificate. See the
    [record on pointer receivers](../decisions/2026-12-31-go-pointer-receivers.md).
 6. **The world and errors.** Calls on an interface parameter become proved
    state steps. Errors get an identity. The standard library is an
@@ -252,10 +252,21 @@ results. In `y.f = x.m()` the caller takes that struct back before it sets
 `PointerPass.check` in `tolean/Go/Proof/PointerPass.lean`. If it succeeds,
 `run_lower_agrees` shows that the store interpreter can match each result
 or panic of the value interpreter for a checked entry function. The proof
-assumes 64-bit `int`. It does not prove termination. Pointer code still gets
-no certificate.
+assumes 64-bit `int`. On its own it does not prove termination.
 
-The checker accepts one struct with distinct, nonblank fields. Fields and
+For each entry that needs the pass and has a certificate for its owner form, the value
+certificate supplies a result or a panic. `PointerPass.source_sound` in
+`tolean/Go/Certify/Pointer.lean` uses that fact and the kernel check to prove
+that the store interpreter on the original declarations reaches that outcome
+with some fuel. Independent functions keep their all-orders theorems on the
+original declarations whether the check succeeds or fails. The manifest
+names only the source theorems. The command prints a `no theorem` line
+for each reached function without one, including methods and constructors.
+In a package marked `certified`, list each such name in `uncovered`.
+
+The package must have a pointer method or constructor. A local pointer
+alone does not qualify. The checker accepts one struct with distinct,
+nonblank fields. Fields and
 parameters can have type `int`, `bool` or `string`. Methods also
 take a named pointer receiver. The checker rejects variadic calls and pointer
 parameters. The entry theorem requires related argument values. An entry
@@ -370,7 +381,7 @@ followed gc.
 |---|---|---|
 | A method on a value receiver of a struct type, and calls `x.M(…)` | The function `T.M` that takes the receiver first, proved through the function proof; see the [decision record](../decisions/2026-11-30-go-methods.md) | Methods on other types, a method name that several types declare, calls of methods that can panic, method values |
 | Later: certificates for chained indexes, an index at a value that another index or a call gives | Both admission layers now use compositional link lemmas ([decision](../decisions/2026-12-04-go-compositional-links.md)). All 322 emitted certificates in the 1,254-shape enumerator compile. No known proof failures are tolerated. Admission still refuses chained indexes such as `g[g[i]]`, an index at a call result or a local assigned by a branch, a loop or a second write. The existing depth caps remain until a separate admission change tests their wider fragment | The corpus package `index3` lists the functions that remain refused in its `uncovered` file. `deepIndex` and `branchIndex` keep their explicit reasons |
-| Later: certificates for pointer receivers | The pass removes pointers before translation. `PointerPass.check` verifies the hypotheses of `calls_agree` for the subset above | No pointer certificate |
+| Certificates for pointer receivers | The kernel checks the pass and the translation for the subset above | Other pointer code and separate source theorems for methods |
 | A call of a method on an interface parameter, such as a store | A step in `StateM State`, as today, built from the shared piece for external calls | Interfaces that the package implements itself |
 | Code that only feeds observability, such as tracing | Nothing: the translator erases it, as today, and a proof shows that the erased statements change no other value | |
 | Later: removing the string translator (`Translate.lean`) | The last step. The proved path must write every function that the string translator writes now, so that nothing falls back to it. The corpus package `ledger` needs the calls of methods on an interface parameter as `StateM` steps, errors from `fmt.Errorf` with arguments and `(T, error)` results as `Option GoError`, a `return` inside a loop, and the proof that erased statements change no other value. Every other Later row of these tables must be done too | The string translator writes what the proved path refuses, as the corpus package `stringpath` shows, until then |
@@ -379,7 +390,7 @@ followed gc.
 
 | Check | What it does |
 |---|---|
-| Certificates | Prove the printer link for one file, as TypeScript's certificates do. `"certify": true` in `tolean.json`, or `translate-go --certify`, covers functions of `int`, `bool`, `string`, structs, slices, slices of slices and several results, and counted and `range` loops, also ones that can `break`, panic or call a function, loops over struct locals and struct elements, methods with a value receiver, and functions that read or assign package-level variables ([decision](../decisions/2026-11-30-go-certificates.md)). In a corpus package marked `certified`, every function has a theorem except the ones that its `uncovered` file lists, which must have none; the chained indexes that `deepIndex` leaves out are such entries (#406, #425). Certificates for nested loops and pointer receivers remain open (see Statements and loops, and Methods and effects) |
+| Certificates | Prove the printer link for one file, as TypeScript's certificates do. `"certify": true` in `tolean.json`, or `translate-go --certify`, covers functions of `int`, `bool`, `string`, structs, slices, slices of slices and several results, and counted and `range` loops, also ones that can `break`, panic or call a function, loops over struct locals and struct elements, methods with a value receiver, and functions that read or assign package-level variables ([decision](../decisions/2026-11-30-go-certificates.md)). In a corpus package marked `certified`, every function has a theorem except the ones that its `uncovered` file lists, which must have none; the chained indexes that `deepIndex` leaves out are such entries (#406, #425). Certificates for nested loops remain open. See Local pointers for the subset with a store theorem |
 
 ### Compositional Go link lemmas
 

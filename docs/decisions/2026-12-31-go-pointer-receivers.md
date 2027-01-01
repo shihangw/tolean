@@ -3,7 +3,7 @@
 **Status:** accepted · **Date:** 2026-12-31
 
 The owner-form pass can now remove some pointers before the proved
-translator handles the resulting code. No certificate covers this step. The
+translator handles the resulting code. Certificates cover the subset below. The
 [effect model](2026-12-22-go-effect-model.md) chose the owner form for such
 code: the output is a plain structure, and a function that changes its
 argument returns the new value. This record says how the proved path gets
@@ -66,10 +66,28 @@ package. It infers signatures and builds a proof for each source body. It
 checks the corresponding body against the one that `Eval.program` gets from
 `Pointers.lower decls`. If the check succeeds, `lower_agrees` gives
 `CallsAgree` for that pair at every fuel. For a checked entry function,
-`run_lower_agrees` also covers package startup. The certificate command does
-not yet run this check, so pointer code still gets no certificate.
+`run_lower_agrees` also covers package startup. The certificate command uses
+this theorem for each entry function whose owner form has a certificate.
 
-The checker accepts a narrower language than the pass. It needs one struct
+The kernel checks `PointerPass.check source = true` with `decide +kernel`.
+The certificate defines the owner form as `Pointers.lower source`, so the
+proof of the translation and the proof of the pass use the same tree.
+The value certificate gives a result or panic at fuel 64. A call through
+`applyFunc` takes one more step. The proof uses the order from left to
+right and applies `run_lower_agrees` at fuel 65. This rules out the case
+where the value interpreter runs out of fuel.
+
+The public theorem states that the store interpreter runs the source
+with some fuel and returns the value of the printed function or raises
+the same panic. It requires each integer argument to fit in a signed
+64-bit integer. The proof constructs the corresponding store arguments.
+The manifest names this theorem, not the all-orders lemma for the owner
+form. Independent functions keep their all-orders theorem on the original
+declarations without integer bounds. The command reports each method and
+constructor with no separate source theorem. If the check fails, the command
+can still certify independent functions.
+
+The checker requires a pointer method or constructor. It needs one struct
 with distinct, nonblank fields of type `int`, `bool` or `string`.
 Functions, constructors and methods may take `int`, `bool` and `string`
 arguments. The check matches each argument to the declared parameter in

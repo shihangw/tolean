@@ -101,15 +101,23 @@ def withCertificate (m : FileManifest) (certFile certText certModule certNs : St
     (classElaboration : Bool := false) (parserProved : Bool := true)
     (semantics : String × String :=
       ("TypeScript semantics (interpreter)", "tolean.TypeScript.Spec.Eval"))
-    (importedFiles : List String := []) : FileManifest :=
+    (importedFiles : List String := []) (storeEntries : List String := []) : FileManifest :=
   let axioms := ["propext", "Classical.choice", "Quot.sound"]
+  let storeOnly := !storeEntries.isEmpty && theorems.all fun (fn, _) => storeEntries.contains fn
+  let storeId := if storeOnly then "semantics" else "store-semantics"
   let certNodes := theorems.map fun (fn, thm) =>
+    let label := if storeEntries.contains fn then
+        s!"{fn}: with signed 64-bit integer inputs, the store interpreter reaches the translated result or panic with some fuel in left-to-right order"
+      else s!"{fn}: interpreter equals translation"
     ({ id := s!"certificate:{fn}", kind := "proof", status := .proved
-       label := s!"{fn}: interpreter equals translation", module := some certModule
+       label, module := some certModule
        «theorem» := some thm, axioms } : Node)
-  let extra : List Node := [
+  let extra : List Node := (if storeOnly then [] else [
     { id := "semantics", kind := "spec", status := .trusted
-      label := semantics.1, module := some semantics.2 }] ++
+      label := semantics.1, module := some semantics.2 }]) ++
+    (if storeEntries.isEmpty then [] else [
+      { id := storeId, kind := "spec", status := .trusted
+        label := "Go semantics (store interpreter)", module := some "tolean.Go.Spec.Run" }]) ++
     (if parserProved then [
       { id := "parsed", kind := "proof", status := .proved
         label := "the parser gives the program of the certificate", module := some certModule
@@ -128,7 +136,7 @@ def withCertificate (m : FileManifest) (certFile certText certModule certNs : St
         label := "ordinary-class elaboration semantic preservation"
         evidence := toleanCheck "typescript-class-semantics" "Node 22 and 24" }]
     else [])
-  let nodes := (m.nodes.filter fun n => !(n.id.startsWith "certificate:") && n.id != "semantics" &&
+  let nodes := (m.nodes.filter fun n => !(n.id.startsWith "certificate:") && n.id != "semantics" && n.id != "store-semantics" &&
       n.id != "parsed" && !(n.id.startsWith "parsed:") && n.id != "elaborated" &&
       n.id != "class-elaboration").map fun n =>
     if n.id == "translator" && allFunctions && !classElaboration then
@@ -148,7 +156,8 @@ def withCertificate (m : FileManifest) (certFile certText certModule certNs : St
     theorems.flatMap fun (fn, _) =>
     [(if classElaboration then ("elaborated", s!"certificate:{fn}") else
         (parsed, s!"certificate:{fn}")),
-     ("semantics", s!"certificate:{fn}"), (s!"certificate:{fn}", "translator")] ++
+     ((if storeEntries.contains fn then storeId else "semantics"), s!"certificate:{fn}"),
+     (s!"certificate:{fn}", "translator")] ++
     importedParses.map (·, s!"certificate:{fn}")
   { m with
     nodes := nodes ++ extra ++ certNodes
@@ -163,10 +172,11 @@ def recordCertificate (path : System.FilePath) (certFile certModule certNs : Str
     (theorems : List (String × String)) (allFunctions : Bool)
     (classElaboration : Bool := false) (parserProved : Bool := true)
     (semantics : String × String :=
-      ("TypeScript semantics (interpreter)", "tolean.TypeScript.Spec.Eval")) : IO Unit := do
+      ("TypeScript semantics (interpreter)", "tolean.TypeScript.Spec.Eval"))
+    (storeEntries : List String := []) : IO Unit := do
   let m : FileManifest ← readJson path
   writeJson path
     (withCertificate m certFile (← IO.FS.readFile certFile) certModule certNs theorems
-      allFunctions classElaboration parserProved semantics)
+      allFunctions classElaboration parserProved semantics (storeEntries := storeEntries))
 
 end tolean.Chain
