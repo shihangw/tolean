@@ -1986,7 +1986,8 @@ def transSort? (depth : Nat) (e : Expr) : TM (Option (List String)) := do
 /-- The type of a local whose value is a new error. Lean needs it to resolve the
 dotted name in the value. -/
 def errorNote (value : String) : TM String := do
-  return if value.startsWith "(some (.sentinel" then s!" : {← leanType .error}" else ""
+  let type ← leanType .error
+  return if value.startsWith "(some (.sentinel" then s!" : {type}" else ""
 
 def bindMut (name : String) : TM String := do
   return if (← get).mutNames.contains name then "let mut " else "let "
