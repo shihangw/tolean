@@ -26,7 +26,10 @@ post the status, so it reminds; it does not enforce.
 The required `private-corpus` status shows that a pull request's head passed
 the cases in the private repository `shihangw/tolean-internal`. Each push to a
 branch of this repository starts a run, and the pull request cannot merge until
-it passes. Never copy a private case, its name or its output into a public pull
+it passes. Like `check` and `wasm`, the status stops a merge that nobody
+checked, not an author who wants to get past it: a pull request can change the
+code that runs the cases, and a workflow in it can report under the same name.
+Never copy a private case, its name or its output into a public pull
 request, comment or commit.
 
 - When a change alters the output of a private case, push the new output to a branch of `tolean-internal` with the same name as the pull request's branch, before you push here. Merge that branch right after the pull request.
