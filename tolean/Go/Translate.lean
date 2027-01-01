@@ -1727,29 +1727,88 @@ def leanResults : TM (List Ty) := do
   let st ← get
   return st.results ++ st.changed.map (·.ty)
 
+mutual
+
+/-- The statement can run a `break` that ends the statement around it. A `break`
+in a nested loop or `switch` ends that one instead, and one after a statement
+that `exits` never runs. -/
+def breaks : Stmt → Bool
+  | .brk _ => true
+  | .block _ ss => anyBreaks ss
+  | .ifStmt _ _ _ t e => breaks t || optBreaks e
+  | _ => false
+
+def anyBreaks : List Stmt → Bool
+  | [] => false
+  | s :: ss => breaks s || (!exits s && anyBreaks ss)
+
+def optBreaks : Option Stmt → Bool
+  | none => false
+  | some s => breaks s
+
+/-- The statement after this one never runs (Go specification, "Terminating
+statements"). A `break` or a `continue` counts too. -/
 def exits : Stmt → Bool
   | .ret .. | .brk _ | .cont _ => true
-  | .block _ body => blockExits body
-  | .ifStmt _ _ _ yes (some no) => exits yes && exits no
+  | .block _ body => anyExits body
+  | .ifStmt _ _ _ yes no => exits yes && optExits no
   | .switchStmt _ _ _ _ clauses =>
-    clauses.any (fun (.mk _ es _) => es.isNone) &&
-      allExit clauses
+    clauses.any (fun (.mk _ es _) => es.isNone) && clausesExit clauses
   | _ => false
-where
-  allExit : List CaseClause → Bool
-    | [] => true
-    | .mk _ _ body :: rest => blockExits body && allExit rest
-  blockExits : List Stmt → Bool
-    | [] => false
-    | [last] => exits last
-    | _ :: rest => blockExits rest
 
-/-- The last statement always leaves the block. -/
-def endsBlock : List Stmt → Bool
+def anyExits : List Stmt → Bool
   | [] => false
-  | ss => match ss.getLast! with
-    | .ret .. | .brk _ | .cont _ => true
-    | _ => false
+  | s :: ss => exits s || anyExits ss
+
+def optExits : Option Stmt → Bool
+  | none => false
+  | some s => exits s
+
+/-- Each clause leaves the statements around the `switch`. A `break` only leaves
+the `switch`. -/
+def clausesExit : List CaseClause → Bool
+  | [] => true
+  | .mk _ _ body :: rest => anyExits body && !anyBreaks body && clausesExit rest
+
+end
+
+mutual
+
+/-- The statements of a clause without the `break` statements that end its
+`switch`. What follows an `if` that breaks moves into the other branch. Gives the
+place of an `if` or a block that this cannot rewrite. -/
+def leaveSwitch : List Stmt → Except Span (List Stmt)
+  | [] => pure []
+  | .brk _ :: _ => pure []
+  | s :: rest => do
+    if !breaks s then
+      if exits s then return [s]
+      return s :: (← leaveSwitch rest)
+    -- Each `break` in the last statement only ends its own branch.
+    if rest.isEmpty || exits s then return [← leaveStmt s]
+    let rest ← leaveSwitch rest
+    match s with
+    | .ifStmt sp none c t none =>
+      unless exits t do throw sp
+      return [.ifStmt sp none c (← leaveStmt t) (some (.block sp rest))]
+    | .ifStmt sp none c t (some e) =>
+      if exits t && !breaks e then
+        return [.ifStmt sp none c (← leaveStmt t) (some (.block sp (e :: rest)))]
+      unless exits e && !breaks t do throw sp
+      return [.ifStmt sp none c (.block sp (t :: rest)) (some (← leaveStmt e))]
+    | other => throw other.span
+
+def leaveStmt : Stmt → Except Span Stmt
+  | .block sp ss => return .block sp (← leaveSwitch ss)
+  | .ifStmt sp i c t e => return .ifStmt sp i c (← leaveStmt t) (← leaveOption e)
+  | .brk sp => return .block sp []
+  | s => pure s
+
+def leaveOption : Option Stmt → Except Span (Option Stmt)
+  | none => pure none
+  | some s => return some (← leaveStmt s)
+
+end
 
 def tupleOf : List String → String
   | [] => "()"
@@ -1999,12 +2058,23 @@ def assignValues (depth : Nat) (s : Span) (op : String) (lhs : List Expr)
     | other => fail other.span "only locals can be assigned"
   return lines
 
+/-- The statements of a clause of a `switch`. `break` in the output would leave
+the loop around the `switch`, so the statements must not hold one. -/
+def clauseBody (ss : List Stmt) : TM (List Stmt) :=
+  match leaveSwitch ss with
+  | .ok ss => pure ss
+  | .error sp => fail sp "this 'break' in a switch is not supported, because code after it still has to run"
+
 mutual
 
 partial def transStmts (mode : Mode) (depth : Nat) (ss : List Stmt) : TM (List String) := do
   let mut out := []
   for st in ss do
-    out := out ++ (← transStmt mode depth st)
+    let lines ← transStmt mode depth st
+    out := out ++ lines
+    -- Lean refuses code that cannot run, so leave it out. A statement that the
+    -- output erases has no lines.
+    if exits st && !lines.isEmpty then break
   return out
 
 partial def transBlock (mode : Mode) (depth : Nat) (body : Stmt) : TM (List String) := do
@@ -2116,8 +2186,6 @@ partial def transStmt (mode : Mode) (depth : Nat) (st : Stmt) : TM (List String)
     let dflt := clauses.find? fun (.mk _ es _) => es.isNone
     let mut d := depth
     for (.mk _ es body) in cases do
-      for b in body do
-        if b matches .brk _ then fail s "'break' in a switch is not supported"
       newStatement
       let conds ← (es.getD []).mapM fun e => do
         let (c, ct) ← transExpr e
@@ -2127,7 +2195,7 @@ partial def transStmt (mode : Mode) (depth : Nat) (st : Stmt) : TM (List String)
         fail s "a case with several values cannot index or call a function that can panic"
       lines := lines ++ [indent d s!"if {" || ".intercalate conds} then"]
       pushScope
-      let bodyLines ← transStmts mode (d + 1) body
+      let bodyLines ← transStmts mode (d + 1) (← clauseBody body)
       popScope
       lines := lines ++ (if bodyLines.isEmpty then [indent (d + 1) "pure ()"] else bodyLines)
       lines := lines ++ [indent d "else"]
@@ -2135,7 +2203,7 @@ partial def transStmt (mode : Mode) (depth : Nat) (st : Stmt) : TM (List String)
     match dflt with
     | some (.mk _ _ body) =>
       pushScope
-      let bodyLines ← transStmts mode d body
+      let bodyLines ← transStmts mode d (← clauseBody body)
       popScope
       lines := lines ++ (if bodyLines.isEmpty then [indent d "pure ()"] else bodyLines)
     | none => lines := lines ++ [indent d "pure ()"]
@@ -2407,7 +2475,7 @@ partial def transRange (mode : Mode) (depth : Nat) (s : Span) (op : Option Strin
   pushScope
   let bodyLines ← transStmts loopMode 2 bodyStmts
   popScope
-  let tail := if endsBlock bodyStmts then []
+  let tail := if anyExits bodyStmts then []
     else [indent 2 s!"{loopCall} {" ".intercalate (fixedNames ++ [next] ++ written.toList.map (·.lean))}"]
   let shown := (fixed.toList ++ written.toList).map (·.ty) ++ elemTy :: (← leanResults)
   let sigmaBinder := String.join ((st.typeParams.filter fun p => (shown.flatMap Ty.params).contains p || mentioned.contains p).map fun p =>
