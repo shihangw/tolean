@@ -35,3 +35,14 @@ that type, on both paths of the translator. -/
 -- The string translation does it for a type.
 #guard writes (output "type t struct{ x int }\nfunc F(a int) int {\n  t := t{x: a}\n  for a < 10 { a++ }\n  return t.x + a\n}" ["F"])
   "({ x := a } : _root_.K.t)"
+
+/-! A parameter or a local named like its function would capture the call of a
+loop helper, such as `sum.loop1`. The recursive calls keep the short name, which
+Lean reads as the helper itself. -/
+
+private def nested : String := output
+  "func sum(sum []int) int {\n  n := 0\n  for _, x := range sum {\n    for _, y := range sum {\n      n += x * y\n    }\n  }\n  return n\n}" ["sum"]
+
+#guard writes nested "match (← _root_.K.sum.loop2 x 0 sum n) with"
+#guard writes nested "match (← _root_.K.sum.loop1 sum 0 sum n) with"
+#guard writes nested "    sum.loop1 sum (i + 1) «rest» n"

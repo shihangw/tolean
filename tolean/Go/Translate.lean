@@ -2299,6 +2299,11 @@ partial def transRange (mode : Mode) (depth : Nat) (s : Span) (op : Option Strin
       pure (xs, e)
   let st ← get
   let loopName := s!"{st.fnName}.loop{st.loopCount + 1}"
+  -- A local with the first part of the name would capture the first call, as in
+  -- `func sum(sum []int)`, where `sum.loop1` is then a field of the list. Lean
+  -- reads the short name as the function itself in the recursive calls.
+  let captured := st.locals.contains ((st.current.splitOn ".").headD "")
+  let loopRef := if captured then s!"_root_.{st.ns}.{loopName}" else loopName
   modify fun st => { st with loopCount := st.loopCount + 1 }
   -- The visible locals the body mentions, and those it assigns.
   let mentioned := stmtIdents body
@@ -2369,7 +2374,8 @@ partial def transRange (mode : Mode) (depth : Nat) (s : Span) (op : Option Strin
   -- The call, and the locals it changed.
   let resultName ← freshName "loop"
   let args := " ".intercalate (fixedNames ++ ["0", xs] ++ ws)
-  let mut lines := [indent depth s!"match (← {loopCall} {args}) with",
+  let typeArgs := loopCall.drop loopName.length
+  let mut lines := [indent depth s!"match (← {loopRef}{typeArgs} {args}) with",
     indent depth s!"| .inr {resultName} => " ++ (match mode with
       | .top => s!"return {resultName}"
       | .loop .. => s!"return .inr {resultName}")]
