@@ -83,3 +83,7 @@ private def depth (functions : Nat) : Option String :=
 #guard depth 64 == some "20000"
 #guard tolean.Go.Certify.recDepth true 6000 == some 100000
 #guard tolean.Go.Certify.recDepth false 10 == some 20000
+
+-- A struct with no method has no such place, so its fields stay as they were.
+#guard writes (output "type S struct{ Sum int }\nfunc F() int { s := S{}; return s.Sum }" ["F"])
+  "\n  Sum : Int := 0"

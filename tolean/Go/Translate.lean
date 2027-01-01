@@ -2421,7 +2421,8 @@ def transType (td : TypeDef) : TM String := do
       -- A method `T.M` is in the namespace of `T`, where a field with the name
       -- of a Lean type or value, such as `Int`, would capture it. A protected
       -- field is read only as `x.Int`.
-      let mark := if outputNames.contains fname then "protected " else ""
+      let method := (← get).pkg.funcs.any fun f => f.recv.any (·.2 == td.name)
+      let mark := if method && outputNames.contains fname then "protected " else ""
       lines := lines ++ [s!"  {mark}{leanName fname} : {lt} := {← zeroOf t}"]
     modify fun s => { s with hidden := [] }
     return "\n".intercalate lines ++
