@@ -1217,7 +1217,9 @@ partial def transPureCall (s : Span) (callee : Expr) (args : List Expr) : TM (St
     | _ => fail s "only fmt.Errorf with a leading %w is supported"
   | some "errors.New", _ =>
     match args with
-    | [.lit ls .string raw] => return (s!"(some (.sentinel {(← stringValue ls raw).quote}))", .error)
+    | [.lit ls .string raw] =>
+      let new ← outside "Go" "Go.errorsNew" "_root_.tolean.Go.errorsNew"
+      return (s!"({new} {(← stringValue ls raw).quote})", .error)
     | _ => fail s "errors.New takes a string literal"
   | _, .ident _ name =>
     if let some l ← lookupLocal name then
@@ -1983,12 +1985,6 @@ def transSort? (depth : Nat) (e : Expr) : TM (Option (List String)) := do
     | _ => return ← refuse
   return some [indent depth s!"{l.lean} := _root_.tolean.Go.sortStable (fun a b => {less}) {l.lean}"]
 
-/-- The type of a local whose value is a new error. Lean needs it to resolve the
-dotted name in the value. -/
-def errorNote (value : String) : TM String := do
-  let type ← leanType .error
-  return if value.startsWith "(some (.sentinel" then s!" : {type}" else ""
-
 def bindMut (name : String) : TM String := do
   return if (← get).mutNames.contains name then "let mut " else "let "
 
@@ -2052,7 +2048,7 @@ def assignValues (depth : Nat) (s : Span) (op : String) (lhs : List Expr)
   for (l, (v, t)) in lhs.zip vals do
     match l with
     -- The value can still panic.
-    | .ident _ "_" => lines := lines ++ [indent depth s!"let _{← errorNote v} := {v}"]
+    | .ident _ "_" => lines := lines ++ [indent depth s!"let _ := {v}"]
     | .ident _ n =>
       let existing ← if op == ":=" then inCurrentScope n else lookupLocal n
       match existing with
@@ -2061,7 +2057,7 @@ def assignValues (depth : Nat) (s : Span) (op : String) (lhs : List Expr)
         if op == "=" then fail s s!"unknown name '{n}'"
         let ty := if t == .nil then .error else t
         let loc ← declare n ty
-        lines := lines ++ [indent depth s!"{← bindMut n}{loc.lean}{← errorNote v} := {v}"]
+        lines := lines ++ [indent depth s!"{← bindMut n}{loc.lean} := {v}"]
     | other => fail other.span "only locals can be assigned"
   return lines
 
@@ -2411,7 +2407,7 @@ partial def transAssign (depth : Nat) (s : Span) (op : String) (lhs rhs : List E
             (rhs.flatMap exprIdents).contains n
         | _ => return false) then
       let temps ← vals.mapM fun _ => freshName "value"
-      let lines ← (temps.zip vals).mapM fun (x, v, _) => return indent depth s!"let {x}{← errorNote v} := {v}"
+      let lines := (temps.zip vals).map fun (x, v, _) => indent depth s!"let {x} := {v}"
       return lines ++ (← assignValues depth s op lhs (temps.zip (vals.map (·.2))))
     let lines ← assignValues depth s op lhs vals
     if let (":=", [.ident _ n], [e]) := (op, lhs, rhs) then
