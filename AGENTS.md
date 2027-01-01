@@ -20,3 +20,18 @@ The gate re-checks on each push and each PR comment, but not on review
 events, so a review alone counts only from the next push or PR comment.
 Anyone who can comment can satisfy it, and anyone with write access can
 post the status, so it reminds; it does not enforce.
+
+## Private test set
+
+The required `private-corpus` status shows that a pull request's head passed
+the cases in the private repository `shihangw/tolean-internal`. Each push to a
+branch of this repository starts a run, and the pull request cannot merge until
+it passes. Like `check` and `wasm`, the status stops a merge that nobody
+checked, not an author who wants to get past it: a pull request can change the
+code that runs the cases, and a workflow in it can report under the same name.
+Never copy a private case, its name or its output into a public pull
+request, comment or commit.
+
+- When a change alters the output of a private case, push the new output to a branch of `tolean-internal` with the same name as the pull request's branch, before you push here. Merge that branch right after the pull request.
+- Start a run again: `gh workflow run check.yml -R shihangw/tolean-internal -f pull=<number> -f head=<full SHA>`.
+- A pull request from a fork starts no run, because its code could read the cases. A maintainer reads the code first and then starts the run with that command.
