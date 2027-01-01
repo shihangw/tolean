@@ -18,11 +18,12 @@ private theorem call_inOrder (p : Eval.Program) (g : String) (vs : List Eval.Val
       | none => rfl
       | some flow => cases flow <;> rfl
 
-/-- The signature of a scalar entry point, not a method or a constructor. -/
-def entry (source : List Decl) (g : String) : Option (List Kind × Kind) := do
-  let d ← infer source
-  if g ∉ d.roots then none else
-    return (d.params g, d.result g)
+/-- Compute all scalar entry signatures together. A certificate records the
+result once so that each call only needs a lookup in the resulting list. -/
+def entries (source : List Decl) : List (String × List Kind × Kind) :=
+  match infer source with
+  | none => []
+  | some d => d.roots.map fun g => (g, d.params g, d.result g)
 
 /-- The source call returns the encoded result of the Lean function or raises the same panic. -/
 def Matches (p : Program) (g : String) (ws : List TVal) (k : Kind) (result : Except Eval.Val Eval.Val) : Prop :=
@@ -34,17 +35,19 @@ def Matches (p : Program) (g : String) (ws : List TVal) (k : Kind) (result : Exc
 out-of-fuel case of `run_lower_agrees`. -/
 theorem source_sound {source : List Decl} {g : String} {ks : List Kind} {k : Kind}
     {vs : List Eval.Val} {ws : List TVal} {result : Except Eval.Val Eval.Val}
-    (checked : check source = true) (sig : entry source g = some (ks, k))
+    {table : List (String × List Kind × Kind)}
+    (checked : check source = true) (sigs : entries source = table) (sig : table.lookup g = some (ks, k))
     (args : Vals (program {} source) (fun _ => False) [] ks vs ws)
     (cert : Eval.runIn (Eval.program (Pointers.lower source)).inOrder g vs = some result) :
     Matches (program {} source) g ws k result := by
   obtain ⟨d, hd, _⟩ := lower_agrees checked
-  by_cases hg : g ∈ d.roots
-  · simp [entry, hd, hg] at sig
-    obtain ⟨rfl, rfl⟩ := sig
-    have h := run_lower_agrees checked hd hg args 65
-    rw [call_inOrder _ _ _ 64, cert] at h
-    cases result <;> exact h
-  · simp [entry, hd, hg] at sig
+  have hmem := mem_of_lookup sig
+  rw [← sigs, entries, hd] at hmem
+  obtain ⟨name, hg, he⟩ := List.mem_map.mp hmem
+  simp only [Prod.mk.injEq] at he
+  obtain ⟨rfl, rfl, rfl⟩ := he
+  have h := run_lower_agrees checked hd hg args 65
+  rw [call_inOrder _ _ _ 64, cert] at h
+  cases result <;> exact h
 
 end tolean.Go.Run.PointerPass

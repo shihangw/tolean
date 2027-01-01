@@ -81,12 +81,13 @@ The public theorem states that the store interpreter runs the source
 with some fuel and returns the value of the printed function or raises
 the same panic. It requires each integer argument to fit in a signed
 64-bit integer. The proof constructs the corresponding store arguments.
-The manifest names this theorem, not the private lemmas for the owner form.
-Methods and constructors get no separate source theorem. If the check
-fails, the command can still certify independent functions on the original
-declarations.
+The manifest names this theorem, not the all-orders lemma for the owner
+form. Independent functions keep their all-orders theorem on the original
+declarations without integer bounds. The command reports each method and
+constructor with no separate source theorem. If the check fails, the command
+can still certify independent functions.
 
-The checker accepts a narrower language than the pass. It needs one struct
+The checker requires a pointer method or constructor. It needs one struct
 with distinct, nonblank fields of type `int`, `bool` or `string`.
 Functions, constructors and methods may take `int`, `bool` and `string`
 arguments. The check matches each argument to the declared parameter in

@@ -453,8 +453,8 @@ def signatureHasStar : Decl → Bool
   | .gen _ => false
 
 /-- Look for a pointer signature or a local that starts with a struct address.
-This is only for diagnostics. A constructor has a pointer signature, so we
-need no table of constructors to detect a package that uses pointers. -/
+The certificate command uses this test to decide whether to check the pass.
+A constructor has a pointer signature, so we need no constructor table. -/
 def usesPointers : Decl → Bool
   | d@(.func _ _ _ _ _ body) =>
     let empty : Info := {

@@ -103,7 +103,7 @@ that the audit did not probe says so.
 | Address operators | | `&T{…}` into a local | Everything else |
 | Conversions | To a named string or integer type, between `int` and `int64`, and a byte of a string to `int64` | | The other numeric types, and between strings, bytes and runes |
 | Order of evaluation | [Every order](../decisions/2026-12-23-go-any-order.md) of the operands that Go leaves open | | Two operands that can panic in different ways |
-| Assignment statements | Locals, fields, tuples, `xs[i] = e`, `op=` on locals | `op=` through a pointer, `y.f = x.m()` for a method that changes `x` | A tuple assignment to elements |
+| Assignment statements | Locals, fields, tuples, `xs[i] = e`, `op=` on locals, `op=` through a pointer and `y.f = x.m()` for a changing method in the checked subset | Other pointer writes | A tuple assignment to elements |
 | If and switch statements | `if`, expression switches with lists and `default` | | `fallthrough`, type switches |
 | For statements | Counted loops and the listed condition loop | A counted loop inside a counted loop | Other condition loops, `for {}` |
 | For statements with range clause | A slice, in all three forms | | An integer, a string, an array, a map, a channel, a function |
@@ -254,16 +254,19 @@ results. In `y.f = x.m()` the caller takes that struct back before it sets
 or panic of the value interpreter for a checked entry function. The proof
 assumes 64-bit `int`. On its own it does not prove termination.
 
-For each entry function with a certificate for its owner form, the value
+For each entry that needs the pass and has a certificate for its owner form, the value
 certificate supplies a result or a panic. `PointerPass.source_sound` in
 `tolean/Go/Certify/Pointer.lean` uses that fact and the kernel check to prove
 that the store interpreter on the original declarations reaches that outcome
-with some fuel. The manifest records only these entry theorems. Methods and
-constructors can contribute to the proof without a separate source theorem.
-If the check fails, the command still considers independent functions on the
-original tree.
+with some fuel. Independent functions keep their all-orders theorems on the
+original declarations whether the check succeeds or fails. The manifest
+names only the source theorems. The command prints a `no theorem` line
+for each reached function without one, including methods and constructors.
+In a package marked `certified`, list each such name in `uncovered`.
 
-The checker accepts one struct with distinct, nonblank fields. Fields and
+The package must have a pointer method or constructor. A local pointer
+alone does not qualify. The checker accepts one struct with distinct,
+nonblank fields. Fields and
 parameters can have type `int`, `bool` or `string`. Methods also
 take a named pointer receiver. The checker rejects variadic calls and pointer
 parameters. The entry theorem requires related argument values. An entry
