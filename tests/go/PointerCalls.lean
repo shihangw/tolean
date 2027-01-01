@@ -1,0 +1,115 @@
+import tolean.Go.Proof.RunCall
+import tolean.Go.Translate.Pointers
+
+/-! A counter with a method that changes it, a method that reads it and a constructor.
+These examples check the actual output of the pointer pass for this one package. -/
+namespace tolean.Go.Run.PointerExamples
+open tolean.Go.Syntax
+
+private def s : Span := default
+private def intTy : Expr := .ident s "int"
+private def ptr : Expr := .star s (.ident s "Counter")
+private def recv : List Field := [.mk s ["c"] ptr none]
+private def field : Expr := .selector s (.ident s "c") "n"
+private def lit : Expr := .composite s (some (.ident s "Counter")) []
+private def inc : Stmt := .incDec s "++" field
+private def get : Stmt := .ret s [field]
+private def makeCounter : Stmt := .ret s [.unary s "&" lit]
+
+private def decls : List Decl := [
+  .gen (.mk s "type" [.type s "Counter" (.structType s [.mk s ["n"] intTy none]) false]),
+  .func s (some recv) "Inc" [] none (.block s [inc]),
+  .func s (some recv) "Get" [] (some [.mk s [] intTy none]) (.block s [get]),
+  .func s none "New" [] (some [.mk s [] ptr none]) (.block s [makeCounter])]
+
+private def p := program {} decls
+private def q := Eval.program (Pointers.lower decls)
+private def fs : List (String × Kind) := [("n", .int)]
+private def sigs : Sigs := {
+  funcs := fun _ => none
+  structs := fun t => if t = "Counter" then some fs else none
+  lenders := fun t g => if (t, g) = ("Counter", "Inc") then some (fs, [], []) else none
+  readers := fun t g => if (t, g) = ("Counter", "Get") then some (fs, [], [.int]) else none
+  makers := fun g => if g = "New" then some ([], "Counter", fs) else none }
+
+private def ctx (ac : Access) : Ctx := [[("c", .point "Counter" fs ac)], []]
+
+private theorem lender : BasicLender p q sigs "Counter" "Inc" fs [] [] := by
+  let update := Stmt.assign s "=" [field] [.binary s ("++".dropEnd 1).toString field (.lit s .int "1")]
+  refine ⟨rfl, rfl, rfl, ⟨[("c", ptr)], [], false, [inc]⟩, "c", ptr, [], [update],
+    [.ret s [.ident s "c"]], [], [], s, ctx .lent, rfl, rfl, rfl, by decide, by decide,
+    .nil, rfl, .inr ⟨rfl, ⟨s, s, rfl⟩, rfl⟩, rfl, .nil, .nil, fun _ _ => rfl, .cons ?_ .nil⟩
+  exact .incDecPoint (T := "Counter") (ks := fs) (ac := .lent) (.inl rfl) rfl rfl
+    (by intro h; cases h) (by simp [fs]) rfl
+
+private theorem reader : BasicReader p q sigs "Counter" "Get" fs [] [.int] := by
+  refine ⟨rfl, rfl, rfl, ⟨[("c", ptr)], [("_", intTy)], false, [get]⟩, "c", ptr, [], [get],
+    [], [.num "int" true 64], s, ctx .read, rfl, rfl, rfl, by decide, by decide, .blank .nil,
+    rfl, rfl, .cons rfl ⟨"int", rfl⟩ .nil, by simp, .nil, fun _ _ => rfl, .cons ?_ .nil⟩
+  exact .ret (k := .int) ⟨rfl, rfl, rfl⟩ rfl
+    (.pointField (T := "Counter") (ks := fs) (ac := .read) rfl rfl) (.inl rfl)
+
+private theorem maker : BasicMaker p q sigs "New" [] "Counter" fs := by
+  refine ⟨rfl, rfl, rfl, ⟨[], [("_", ptr)], false, [makeCounter]⟩, ptr, [.ret s [lit]], s,
+    [[], []], rfl, rfl, rfl, rfl, rfl, .nil, fun _ _ => rfl, .cons ?_ .nil⟩
+  exact .retNew rfl rfl (.lit (.keyed (ks' := []) rfl .nil .nil rfl rfl
+    (by intro i h; cases h) (by intro i h; cases h)))
+
+example : ∀ f, CallsAgree p q sigs f := by
+  apply calls_agree rfl
+  · intro a h; cases h
+  · intro x y r u h; cases h
+  · intro r h; cases h
+  · intro x k h; cases h
+  · intro x i h; cases h
+  · intro t ks h
+    simp [sigs] at h
+    obtain ⟨rfl, rfl⟩ := h
+    exact ⟨by simp [fs], ⟨[("n", intTy)], rfl, rfl, rfl⟩, fun _ =>
+      ⟨.named "Counter", rfl, rfl, [("n", .num "int" true 64)], rfl, .cons ⟨"int", rfl⟩ .nil⟩⟩
+  · intro h; cases h
+  · intro x h; cases h
+  · refine ⟨?_, ?_, ?_⟩
+    · intro te k h; cases h
+    · intro h; cases h
+    · intro h; cases h
+  · intro t k h; cases h
+  · intro g ks rs h; cases h
+  · intro t g ks rs h; cases h
+  · intro a h; cases h
+  · intro x r h; cases h
+  · intro g ks rs h; cases h
+  · intro t g fields ks rs h
+    simp [sigs] at h
+    obtain ⟨⟨rfl, rfl⟩, rfl, rfl, rfl⟩ := h
+    exact lender
+  · intro t g fields ks rs h
+    simp [sigs] at h
+    obtain ⟨⟨rfl, rfl⟩, rfl, rfl, rfl⟩ := h
+    exact reader
+  · intro g ks t fields h
+    simp [sigs] at h
+    obtain ⟨rfl, rfl, rfl, rfl⟩ := h
+    exact maker
+
+-- Each call gives a value with finite fuel, so agreement is not just the case of `none`.
+private def cells : Memory.Store := [.var (.strct [("n", .int 0)])]
+private def zeroFields : List (String × Eval.Val) := [("n", .int 0)]
+
+example : sigs.start.In cells ∧ sigs.start.Fits (· = 0) cells ∧
+    Lent p (· = 0) cells "Counter" fs 0 zeroFields := by
+  refine ⟨.of_prefix List.nil_prefix, ?_, [("n", .int 0)], [("n", .num "int" true 64)],
+    rfl, rfl, .cons ⟨"int", rfl⟩ (.int ⟨"int", rfl⟩ (by unfold InRange; decide)) .nil⟩
+  rintro _ rfl
+  exact ⟨Nat.le_refl _, Nat.zero_lt_succ _⟩
+
+private def gives (name : String) (args : List Eval.Val) (expected : Eval.Val) : Bool :=
+  match applyFunc q 16 name args with
+  | some (.ok v) => decide (v = expected)
+  | _ => false
+
+#guard gives "Counter.Inc" [.strct zeroFields] (.strct [("n", .int 1)])
+#guard gives "Counter.Get" [.strct zeroFields] (.int 0)
+#guard gives "New" [] (.strct zeroFields)
+
+end tolean.Go.Run.PointerExamples

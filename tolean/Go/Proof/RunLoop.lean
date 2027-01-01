@@ -133,7 +133,11 @@ theorem State.fresh {Γ : Ctx} {R : Env} {x : String} {k : Kind} {a : Nat} {t : 
         simp only [List.flatten_cons, List.cons_append, List.nil_append]
         rw [owners_cons hk, owners_cons hk, ownRef_copies hc, ownRef_copies hc]
         exact owners_congr fun r h => by
-          simp [load, List.getElem?_append_left (hr.addr r h)])⟩
+          simp [load, List.getElem?_append_left (hr.addr r h)]) (by
+        intro r hr'
+        rcases List.mem_cons.mp hr' with rfl | hr'
+        · exact fun hc => Nat.lt_irrefl _ (ho.fits _ hc).2
+        · exact ho.apart r (List.mem_cons_of_mem _ hr'))⟩
     · simp [freshCopies, reads, bind_apply, map_apply, hl, ofOption, allocate, alloc]
       rfl
     · have hne : R ≠ [] := by rintro rfl; have := hn.ne_nil.2; simp at this
