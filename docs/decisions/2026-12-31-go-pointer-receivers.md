@@ -74,10 +74,17 @@ with distinct, nonblank `int` fields. It accepts straight-line bodies.
 Functions, constructors and methods may take `int`, `bool` and `string`
 arguments. The check matches each argument to the declared parameter in
 order. It rejects pointer parameters and variadic calls. A method must
-have a named pointer receiver. An entry function returns one
-`int`. A method returns one `int` or nothing. A constructor returns one
-unnamed pointer. Calls can pass scalar variables, literals and field reads. The checker also
-accepts calls to functions and readers that return an integer.
+have a named pointer receiver. An entry function returns one scalar of
+these types. A method can return one scalar or nothing. A constructor
+returns one unnamed pointer.
+
+Scalar expressions can call functions and readers. They include arithmetic,
+comparisons and short-circuit Boolean operators. The checker also accepts
+string concatenation and byte indexing. A byte can be compared with a byte
+or an in-range constant, or converted to `int`. The proof excludes binary
+operations on two untyped integers. Go evaluates them at arbitrary precision.
+It also excludes `len` on strings because the value interpreter would need a
+length limit that the pass does not supply.
 
 A local can start with `p := &T{}` or a call to a constructor. A constructor
 can return either of these expressions or its own fresh local. The checker

@@ -173,4 +173,22 @@ example : PointerPass.check (.func s none "Run" [] intResults (.block s [.ret s
 example : PointerPass.check (.func s none "Read" recv intResults (.block s [get]) :: decls) = false := by
   decide +kernel
 
+private def scalarFunc (g result : String) (e : Expr) : Decl :=
+  .func s none g scalarParams (some [.mk s [] (.ident s result) none]) (.block s [.ret s [e]])
+
+private def n : Expr := .ident s "n"
+private def msg : Expr := .ident s "msg"
+private def digit : Expr := .index s msg n
+private def arithmetic : Expr := .binary s "*" (.paren s (.binary s "+" n (.lit s .int "1"))) (.unary s "-" n)
+private def predicate : Expr := .binary s "&&" (.unary s "!" (.ident s "ok"))
+  (.binary s "||" (.binary s "<" n (.lit s .int "0")) (.binary s "==" digit (.lit s .int "65")))
+
+example : PointerPass.check (scalarFunc "Product" "int" arithmetic ::
+    scalarFunc "Test" "bool" predicate :: scalarFunc "Pair" "string" (.binary s "+" msg msg) ::
+    scalarFunc "Byte" "int" (.call s (.ident s "int") [digit] false) :: decls) = true := by decide +kernel
+
+-- Go computes this sum at arbitrary precision. The agreement proof excludes two untyped operands.
+example : PointerPass.check (scalarFunc "Sum" "int" (.binary s "+" (.lit s .int "1") (.lit s .int "2")) ::
+    decls) = false := by decide +kernel
+
 end tolean.Go.Run.PointerExamples

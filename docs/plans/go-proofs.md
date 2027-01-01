@@ -259,10 +259,14 @@ The checker accepts one struct of nonblank `int` fields and straight-line
 bodies. Parameters can have type `int`, `bool` or `string`. Methods also
 take a named pointer receiver. The checker rejects variadic calls and pointer
 parameters. The entry theorem requires related argument values. An entry
-function returns one `int`, and a constructor returns one fresh pointer.
-A method can return one `int` or nothing. A changing method can end in an
+function returns one scalar of those types. A constructor returns a fresh
+pointer. A method can return one scalar or nothing. A changing method can end in an
 explicit `return`. A resultless reader must fall through. The proof checks
 that exit but not a call to such a reader as a statement.
+
+Scalar expressions include arithmetic, comparisons and Boolean operations.
+The checker also handles string concatenation and byte indexing. It leaves
+out operations on two untyped integers and `len` on strings.
 
 Local pointers start with `p := &T{}` or a constructor call. The check
 rejects reassignment such as `p = &T{}` and pointer copies. Package variables

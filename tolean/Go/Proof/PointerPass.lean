@@ -43,6 +43,19 @@ private def sameExpr : (a b : Expr) → Check (a = b)
   | .lit s .string x, .lit t .string y => do
     let ⟨h⟩ ← test (s = t ∧ x = y)
     return ⟨by rw [h.1, h.2]⟩
+  | .paren s e, .paren t f => do
+    let ⟨h⟩ ← test (s = t)
+    let ⟨he⟩ ← sameExpr e f
+    return ⟨by rw [h, he]⟩
+  | .unary s x e, .unary t y f => do
+    let ⟨h⟩ ← test (s = t ∧ x = y)
+    let ⟨he⟩ ← sameExpr e f
+    return ⟨by rw [h.1, h.2, he]⟩
+  | .index s e i, .index t f j => do
+    let ⟨h⟩ ← test (s = t)
+    let ⟨he⟩ ← sameExpr e f
+    let ⟨hi⟩ ← sameExpr i j
+    return ⟨by rw [h, he, hi]⟩
   | .selector s e x, .selector t f y => do
     let ⟨h⟩ ← test (s = t ∧ x = y)
     let ⟨he⟩ ← sameExpr e f
@@ -79,6 +92,10 @@ private def sameStmt : (a b : Stmt) → Check (a = b)
     let ⟨hl⟩ ← sameExprs l l'
     let ⟨hr⟩ ← sameExprs r r'
     return ⟨by rw [h.1, h.2, hl, hr]⟩
+  | .incDec s op x, .incDec t op' y => do
+    let ⟨h⟩ ← test (s = t ∧ op = op')
+    let ⟨he⟩ ← sameExpr x y
+    return ⟨by rw [h.1, h.2, he]⟩
   | .ret s es, .ret t fs => do
     let ⟨h⟩ ← test (s = t)
     let ⟨he⟩ ← sameExprs es fs
@@ -87,7 +104,7 @@ private def sameStmt : (a b : Stmt) → Check (a = b)
 
 /-! ### Signatures and expressions -/
 
-/-- One struct with integer fields. A lender either returns one integer or
+/-- One struct with integer fields. A lender either returns one scalar or
 only the updated receiver. A reader may also have no result. -/
 structure Shape where
   name : String
@@ -100,6 +117,11 @@ structure Shape where
   roots : List String := []
   inputs : List (String × List Kind) := []
   bools : List String := []
+  outputs : List (String × Kind) := []
+  castInt : Bool := false
+
+/-- The ordinary result of a function or method with one scalar result. -/
+def Shape.result (d : Shape) (g : String) : Kind := (d.outputs.lookup g).getD .int
 
 /-- The receiver is separate from the ordinary arguments. -/
 def Shape.params (d : Shape) (g : String) : List Kind := (d.inputs.lookup g).getD []
@@ -109,14 +131,15 @@ private abbrev Shape.fs (d : Shape) := fieldKinds d.fields
 
 def Shape.sigs (d : Shape) : Sigs := {
   structs := fun t => if t = d.name then some d.fs else none
+  convs := fun x => if x = "int" ∧ d.castInt then some .int else none
   names := fun x => if x ∈ d.bools then some .bool else none
-  funcs := fun g => if g ∈ d.roots then some (d.params g, [.int]) else none
+  funcs := fun g => if g ∈ d.roots then some (d.params g, [d.result g]) else none
   makers := fun g => if g ∈ d.makes then some (d.params g, d.name, d.fs) else none
   lenders := fun t g => if t ≠ d.name then none else
     if g ∈ d.updates then some (d.fs, d.params g, []) else
-    if g ∈ d.changes then some (d.fs, d.params g, [.int]) else none
+    if g ∈ d.changes then some (d.fs, d.params g, [d.result g]) else none
   readers := fun t g => if t ≠ d.name then none else
-    if g ∈ d.reads then some (d.fs, d.params g, [.int]) else
+    if g ∈ d.reads then some (d.fs, d.params g, [d.result g]) else
     if g ∈ d.observes then some (d.fs, d.params g, []) else none }
 
 private def sameFields : (xs : List (String × Kind)) → (ys : List String) → Check (xs = fieldKinds ys)
@@ -147,21 +170,21 @@ private def writable (a : Access) : Check (a ≠ .read) :=
   | .lent | .made => some ⟨by intro h; cases h⟩
 
 private inductive Mode where
-  | plain
+  | plain (result : Kind)
   | observe
   | update (receiver : String)
-  | change (receiver : String)
+  | change (receiver : String) (result : Kind)
   | maker
 
 private def Mode.results (d : Shape) : Mode → List Kind
-  | .plain | .change _ => [.int]
+  | .plain k | .change _ k => [k]
   | .update _ | .observe => []
   | .maker => [.point d.name d.fs .made]
 
 private def active (d : Shape) (b : Mode) : Sigs :=
   { d.sigs with start := { fixed := true
                            makes := match b with | .maker => some (d.name, d.fs) | _ => none
-                           lends := match b with | .update _ | .change _ => some (d.name, d.fs) | _ => none } }
+                           lends := match b with | .update _ | .change .. => some (d.name, d.fs) | _ => none } }
 
 private theorem callable (d : Shape) (b : Mode) (g : String) : (active d b).Callable g :=
   ⟨.nil, by intro x k h; cases h⟩
@@ -193,6 +216,53 @@ private theorem Args.cons {S : Sigs} {K : String → Option Kind} {es : List Exp
     · exact ht
     · exact h₄ i (Nat.lt_of_succ_lt_succ h) (Nat.lt_of_succ_lt_succ h')
 
+private def constant (S : Sigs) (K : String → Option Kind) :
+    (e : Expr) → Option {i : Int // Const S K e i}
+  | .lit _ .int raw => do
+    match h : Eval.intLit? raw with
+    | some i =>
+      let ⟨hi⟩ ← test (-2 ^ 63 ≤ i ∧ i < (2 : Int) ^ 63)
+      return ⟨i, .lit h hi⟩
+    | none => none
+  | .paren _ e => do
+    let ⟨i, hi⟩ ← constant S K e
+    return ⟨i, .paren hi⟩
+  | .unary _ "-" e => do
+    let ⟨i, hi⟩ ← constant S K e
+    let ⟨hr⟩ ← test (-2 ^ 63 ≤ -i ∧ -i < (2 : Int) ^ 63)
+    return ⟨-i, .neg hi hr⟩
+  | _ => none
+
+private def byteValue (S : Sigs) (K : String → Option Kind) (e : Expr) : (k : Kind) → Check (Bytes S K e k)
+  | .byte => some ⟨.inl rfl⟩
+  | .const => do
+    let ⟨i, hi⟩ ← constant S K e
+    let ⟨hr⟩ ← test (0 ≤ i ∧ i < 256)
+    return ⟨.inr ⟨rfl, i, hi, hr⟩⟩
+  | _ => none
+
+private def hasByte : (a b : Kind) → Check (a = .byte ∨ b = .byte)
+  | .byte, _ => some ⟨.inl rfl⟩
+  | _, .byte => some ⟨.inr rfl⟩
+  | _, _ => none
+
+private def binary (S : Sigs) (K : String → Option Kind) (s : Span) (op : String) (l r : Expr)
+    (a b : Kind) (hl : Basic S K l a) (hr : Basic S K r b) :
+    Option {k : Kind // Basic S K (.binary s op l r) k} := do
+  match h : Eval.BinOp.ofString? op with
+  | none => none
+  | some o =>
+    match hk : opKind o a b with
+    | some k => return ⟨k, .binary h hk hl hr⟩
+    | none =>
+      match hc : opKind o .int .int with
+      | some .bool =>
+        let ⟨hb⟩ ← hasByte a b
+        let ⟨ha⟩ ← byteValue S K l a
+        let ⟨hb'⟩ ← byteValue S K r b
+        return ⟨.bool, .compareByte h hc hl hr ha hb' hb⟩
+      | _ => none
+
 mutual
 
 private def expression (d : Shape) (b : Mode) (K : String → Option Kind) :
@@ -215,6 +285,38 @@ private def expression (d : Shape) (b : Mode) (K : String → Option Kind) :
     match h : Eval.stringLit? raw with
     | some _ => some ⟨.str, .str h⟩
     | none => none
+  | .paren _ e => do
+    let ⟨k, he⟩ ← expression d b K e
+    return ⟨k, .paren he⟩
+  | .unary _ "!" e => do
+    let ⟨.bool, he⟩ ← expression d b K e | none
+    return ⟨.bool, .not he⟩
+  | .unary _ "-" e => do
+    let ⟨k, he⟩ ← expression d b K e
+    match k with
+    | .int => return ⟨.int, .neg he⟩
+    | .const =>
+      let ⟨i, hi⟩ ← constant (active d b) K e
+      let ⟨hr⟩ ← test (-2 ^ 63 ≤ -i ∧ -i < (2 : Int) ^ 63)
+      return ⟨.const, .negConst hi hr⟩
+    | _ => none
+  | .binary _ "&&" l r => do
+    let ⟨.bool, hl⟩ ← expression d b K l | none
+    let ⟨.bool, hr⟩ ← expression d b K r | none
+    return ⟨.bool, .and hl hr⟩
+  | .binary _ "||" l r => do
+    let ⟨.bool, hl⟩ ← expression d b K l | none
+    let ⟨.bool, hr⟩ ← expression d b K r | none
+    return ⟨.bool, .or hl hr⟩
+  | .binary s op l r => do
+    let ⟨kl, hl⟩ ← expression d b K l
+    let ⟨kr, hr⟩ ← expression d b K r
+    binary (active d b) K s op l r kl kr hl hr
+  | .index _ e i => do
+    let ⟨.str, he⟩ ← expression d b K e | none
+    let ⟨k, hi⟩ ← expression d b K i
+    let ⟨ht⟩ ← takes .int k
+    return ⟨.byte, .byteAt he ht hi⟩
   | .selector _ (.ident _ x) f => do
     let ⟨_, hp⟩ ← point d (K x)
     let ⟨hf⟩ ← intField d f
@@ -223,14 +325,23 @@ private def expression (d : Shape) (b : Mode) (K : String → Option Kind) :
     let ⟨a, hp⟩ ← point d (K x)
     let ⟨hg⟩ ← test (g ∈ d.reads)
     let ⟨as, ha⟩ ← arguments d b K es (d.params g)
-    return ⟨.int, .reader (ks := d.params g) (ks' := as) (T := d.name) (fs := d.fs)
+    return ⟨d.result g, .reader (ks := d.params g) (ks' := as) (T := d.name) (fs := d.fs)
       (by simp [active, Shape.sigs, hg]) (callable ..) (.inl ⟨a, hp⟩)
       ha.1 ha.2.1 ha.2.2.1 ha.2.2.2⟩
+  | .call _ (.ident _ "int") [e] false => do
+    let ⟨hc⟩ ← test (d.castInt = true)
+    let ⟨hk⟩ ← absent (K "int")
+    let ⟨k, he⟩ ← expression d b K e
+    match k with
+    | .byte => return ⟨.int, .convert (by simp [active, Shape.sigs, hc]) hk he (.inr ⟨rfl, rfl⟩)⟩
+    | k =>
+      let ⟨ht⟩ ← takes .int k
+      return ⟨.int, .convert (by simp [active, Shape.sigs, hc]) hk he (.inl ht)⟩
   | .call _ (.ident _ g) es false => do
     let ⟨hg⟩ ← test (g ∈ d.roots)
     let ⟨hk⟩ ← absent (K g)
     let ⟨as, ha⟩ ← arguments d b K es (d.params g)
-    return ⟨.int, .call (ks := d.params g) (ks' := as) (by simp [active, Shape.sigs, hg])
+    return ⟨d.result g, .call (ks := d.params g) (ks' := as) (by simp [active, Shape.sigs, hg])
       (callable ..) hk ha.1 ha.2.1 ha.2.2.1 ha.2.2.2⟩
   | _ => none
 
@@ -246,10 +357,10 @@ private def arguments (d : Shape) (b : Mode) (K : String → Option Kind) :
 
 end
 
-private def value (d : Shape) (b : Mode) (K : String → Option Kind) (e : Expr) :
-    Option {k : Kind // Basic (active d b) K e k ∧ Takes .int k} := do
+private def value (d : Shape) (b : Mode) (K : String → Option Kind) (e : Expr) (target : Kind) :
+    Option {k : Kind // Basic (active d b) K e k ∧ Takes target k} := do
   let ⟨k, he⟩ ← expression d b K e
-  let ⟨ht⟩ ← takes .int k
+  let ⟨ht⟩ ← takes target k
   return ⟨k, he, ht⟩
 
 private def fresh (d : Shape) (b : Mode) (K : String → Option Kind) :
@@ -287,8 +398,8 @@ private abbrev CodeFor (p : Program) (q : Eval.Program) (d : Shape) (b : Mode) :
 private def atEnd (p : Program) (q : Eval.Program) (d : Shape) (Γ : Ctx) (s : Span) :
     (b : Mode) → (es : List Expr) → Option {vs : List Expr //
       CodeFor p q d b Γ (.stmt (.ret s vs)) (.stmt (.ret s es)) Γ}
-  | .plain, [e] => do
-    let ⟨_, he, ht⟩ ← value d .plain Γ.frozen e
+  | .plain result, [e] => do
+    let ⟨_, he, ht⟩ ← value d (.plain result) Γ.frozen e result
     return ⟨[e], .ret ⟨rfl, rfl, rfl⟩ rfl he ht⟩
   | .maker, [.ident t x] => do
     let ⟨a, hp⟩ ← point d (Γ.flatten.lookup x)
@@ -304,8 +415,8 @@ private def atEnd (p : Program) (q : Eval.Program) (d : Shape) (Γ : Ctx) (s : S
     | .lent => return ⟨[.ident s r], .retLent (ks := []) (es := []) rfl rfl hp rfl
         (by intro i h; cases h) ⟨rfl, by intro i h; cases h⟩⟩
     | _ => none
-  | .change r, [e] => do
-    let ⟨k, he, ht⟩ ← value d (.change r) Γ.frozen e
+  | .change r result, [e] => do
+    let ⟨k, he, ht⟩ ← value d (.change r result) Γ.frozen e result
     let ⟨a, hp⟩ ← point d (Γ.flatten.lookup r)
     match a with
     | .lent => return ⟨[e, .ident s r], .retLent (ks := [k]) (es := [e]) rfl rfl hp rfl
@@ -324,7 +435,7 @@ private def updateField (p : Program) (q : Eval.Program) (d : Shape) (b : Mode) 
   let ⟨hw⟩ ← writable a
   let ⟨hn⟩ ← distinctFields d
   let ⟨hf⟩ ← intField d f
-  let ⟨k, he, ht⟩ ← value d b (Γ.flatten.lookup ·) e
+  let ⟨k, he, ht⟩ ← value d b (Γ.flatten.lookup ·) e .int
   let lhs := Expr.selector t (.ident u x) f
   if h : op = "=" then
     return ⟨.assign s "=" [lhs] [e], by subst op; exact .assignPoint hp hw hn hf he.uses ht⟩
@@ -354,9 +465,28 @@ private def one (p : Program) (q : Eval.Program) (d : Shape) (b : Mode) (Γ : Ct
   | .assign s ":=" [.ident t x] [e] => do
     let ⟨hx⟩ ← test (x ≠ "_" ∧ x ≠ "")
     let ⟨hn⟩ ← absent (Γ.head?.bind (·.lookup x))
-    let ⟨v, hv⟩ ← fresh d b (Γ.flatten.lookup ·) e
-    return ⟨(.assign s ":=" [.ident t x] [v], Γ.declare x (.point d.name d.fs .made)),
-      .definePoint hx.1 ⟨hx.2, rfl⟩ hn hv⟩
+    match fresh d b (Γ.flatten.lookup ·) e with
+    | some ⟨v, hv⟩ =>
+      return ⟨(.assign s ":=" [.ident t x] [v], Γ.declare x (.point d.name d.fs .made)),
+        .definePoint hx.1 ⟨hx.2, rfl⟩ hn hv⟩
+    | none =>
+      let ⟨k, he⟩ ← expression d b (Γ.flatten.lookup ·) e
+      let ⟨hc⟩ ← test (k.copies = true)
+      return ⟨(.assign s ":=" [.ident t x] [e], Γ.declare x k.ofVar),
+        .define hx.1 ⟨hx.2, rfl⟩ hn he.uses hc⟩
+  | .assign s "=" [.ident t x] [e] => do
+    match h : Γ.flatten.lookup x with
+    | some k =>
+      let ⟨hc⟩ ← test (k.copies = true)
+      let ⟨k', he⟩ ← expression d b (Γ.flatten.lookup ·) e
+      let ⟨ht⟩ ← takes k k'
+      return ⟨(.assign s "=" [.ident t x] [e], Γ), .assign h hc he.uses ht (.inr rfl)⟩
+    | _ => none
+  | .incDec s op (.ident t x) => do
+    let ⟨ho⟩ ← test (op = "++" ∨ op = "--")
+    match h : Γ.flatten.lookup x with
+    | some .int => return ⟨(.incDec s op (.ident t x), Γ), .incDec ho h (.inr rfl)⟩
+    | _ => none
   | .expr s (.call sc (.selector t (.ident u x) g) es false) => do
     let ⟨hg⟩ ← test (g ∈ d.updates)
     let ⟨hc⟩ ← lender d b Γ sc t u x g es [] (by simp [Shape.sigs, hg])
@@ -373,8 +503,13 @@ private def code (p : Program) (q : Eval.Program) (d : Shape) (b : Mode) :
     return ⟨([.ret s vs], Γ), .cons h .nil⟩
   | Γ, .assign s "=" [.selector sl (.ident sx y) f]
       [.call sc (.selector t (.ident u x) g) es false] :: ss => do
+    if g ∈ d.reads then
+      let ⟨o, ho⟩ ← updateField p q d b Γ s sl sx y f "=" (.call sc (.selector t (.ident u x) g) es false)
+      let ⟨(os, Δ), h⟩ ← code p q d b Γ ss
+      return ⟨(o :: os, Δ), .cons ho h⟩
+    let ⟨ht⟩ ← takes .int (d.result g)
     let ⟨hg⟩ ← test (g ∈ d.changes ∧ g ∉ d.updates)
-    let ⟨hc⟩ ← lender d b Γ sc t u x g es [.int] (by simp [Shape.sigs, hg.1, hg.2])
+    let ⟨hc⟩ ← lender d b Γ sc t u x g es [d.result g] (by simp [Shape.sigs, hg.1, hg.2])
     let ⟨a, hp⟩ ← point d (Γ.flatten.lookup y)
     let ⟨hw⟩ ← writable a
     let ⟨hn⟩ ← distinctFields d
@@ -390,7 +525,7 @@ private def code (p : Program) (q : Eval.Program) (d : Shape) (b : Mode) :
     return ⟨(.assign s ":=" [.ident s r, .ident s z] [call] ::
       .assign s "=" [.ident s x] [.ident s z] ::
       .assign s "=" [.selector sl (.ident sx y) f] [.ident s r] :: os, Δ),
-      .fieldCall (s := s) (T := d.name) (fs := d.fs) (.inl ⟨a, hp, hw⟩) hn hf (.inl rfl)
+      .fieldCall (s := s) (T := d.name) (fs := d.fs) (.inl ⟨a, hp, hw⟩) hn hf ht
         hr.1 rfl hr.2.1 hh hc h⟩
   | Γ, s :: ss => do
     let ⟨(o, Γ'), ho⟩ ← one p q d b Γ s
@@ -414,17 +549,6 @@ private def pointerType (t : String) : (u : Option Ty) → Check (u = some (.ptr
     return ⟨by rw [h]⟩
   | _ => none
 
-private def intResult (p : Program) : (ps : List Param) →
-    Check (ResultVars ps [] ∧ BasicResults p ps [.int] [.num "int" true 64])
-  | [(x, e)] => do
-    let ⟨hx⟩ ← test (x = "_")
-    match h : typeOf p e with
-    | some (.num n true w) =>
-      let ⟨hn⟩ ← test (n = "int" ∧ w = 64)
-      return ⟨⟨by subst x; exact .blank .nil, .cons (by rw [hn.1, hn.2] at h; exact h) ⟨"int", rfl⟩ .nil⟩⟩
-    | _ => none
-  | _ => none
-
 private def scalarType (p : Program) : (e : Expr) → (k : Kind) →
     Check (∃ t, typeOf p e = some t ∧ Holds p k t)
   | e, .int => do
@@ -442,6 +566,17 @@ private def scalarType (p : Program) : (e : Expr) → (k : Kind) →
     | some .string => some ⟨⟨_, rfl, rfl⟩⟩
     | _ => none
   | _, _ => none
+
+private def scalarResult (p : Program) (k : Kind) : (ps : List Param) →
+    Check (ResultVars ps [] ∧ ∃ t, BasicResults p ps [k] [t])
+  | [(x, e)] => do
+    let ⟨hx⟩ ← test (x = "_")
+    let ⟨ht⟩ ← scalarType p e k
+    return ⟨by
+      obtain ⟨t, h, hk⟩ := ht
+      subst x
+      exact ⟨.blank .nil, t, .cons h hk .nil⟩⟩
+  | _ => none
 
 private def parameters (p : Program) : (ps : List Param) → (ks : List Kind) → Check (BasicParams p ps ks)
   | [], [] => some ⟨.nil⟩
@@ -522,31 +657,33 @@ private def update (p : Program) (q : Eval.Program) (d : Shape) (g : String) :
         hr.symm ▸ .nil, hps, fun _ _ => rfl, hc⟩⟩
 
 private def change (p : Program) (q : Eval.Program) (d : Shape) (g : String) :
-    Check (BasicLender p q d.sigs d.name g d.fs (d.params g) [.int]) := do
+    Check (BasicLender p q d.sigs d.name g d.fs (d.params g) [d.result g]) := do
   let ⟨fn, h₁, h₂, h₃, hm, hv⟩ ← methodInfo p q d g
   let ⟨(r, te), hp, ht, hx, hy, hps⟩ ← receiver p d g fn.params
-  let ⟨hr, hi⟩ ← intResult p fn.results
+  let ⟨hr, hresult⟩ ← scalarResult p (d.result g) fn.results
   guard (Pointers.returns fn.body)
-  let ⟨(os, Δ), hc⟩ ← code p q d (.change r)
+  let ⟨(os, Δ), hc⟩ ← code p q d (.change r (d.result g))
     (paramCtx [[(r, .point d.name d.fs .lent)], []] fn.params.tail (d.params g)) fn.body
   let ⟨ho⟩ ← output q (Eval.methodName d.name g) (fn.params.map (·.1)) os
   return ⟨by
     obtain ⟨sp, ho⟩ := ho
+    obtain ⟨_, hi⟩ := hresult
     exact ⟨h₁, h₂, h₃, fn, r, te, fn.params.tail, os, [], [], _, sp, Δ, hm, hp, ht, hx, hy,
       hr, by rw [List.append_nil]; exact ho, .inl ⟨.inl (by simp), rfl⟩, hv,
       hi, hps, fun _ _ => rfl, hc⟩⟩
 
 private def read (p : Program) (q : Eval.Program) (d : Shape) (g : String) :
-    Check (BasicReader p q d.sigs d.name g d.fs (d.params g) [.int]) := do
+    Check (BasicReader p q d.sigs d.name g d.fs (d.params g) [d.result g]) := do
   let ⟨fn, h₁, h₂, h₃, hm, hv⟩ ← methodInfo p q d g
   let ⟨(r, te), hp, ht, hx, hy, hps⟩ ← receiver p d g fn.params
-  let ⟨hr, hi⟩ ← intResult p fn.results
+  let ⟨hr, hresult⟩ ← scalarResult p (d.result g) fn.results
   guard (Pointers.returns fn.body)
-  let ⟨(os, Δ), hc⟩ ← code p q d .plain
+  let ⟨(os, Δ), hc⟩ ← code p q d (.plain (d.result g))
     (paramCtx [[(r, .point d.name d.fs .read)], []] fn.params.tail (d.params g)) fn.body
   let ⟨ho⟩ ← output q (Eval.methodName d.name g) (fn.params.map (·.1)) os
   return ⟨by
     obtain ⟨sp, ho⟩ := ho
+    obtain ⟨_, hi⟩ := hresult
     exact ⟨h₁, h₂, h₃, fn, r, te, fn.params.tail, os, [], _, sp, Δ, hm, hp, ht, hx, hy,
       hr, ho, hv, hi, hps, fun _ _ => rfl, hc⟩⟩
 
@@ -601,15 +738,16 @@ private theorem identType (p : Program) (x : String) (s : Span) :
     typeOf p (.ident s x) = typeOf p (.ident default x) := rfl
 
 private def root (p : Program) (q : Eval.Program) (d : Shape) (g : String) :
-    Check (BasicFunc p q d.sigs g (d.params g) [.int]) := do
+    Check (BasicFunc p q d.sigs g (d.params g) [d.result g]) := do
   let ⟨fn, hb, hs, hg, hf, hv⟩ ← functionInfo p q g
   let ⟨hp⟩ ← parameters p fn.params (d.params g)
   let ⟨ht⟩ ← absent (typeOf p (.ident default g))
-  let ⟨hr, hi⟩ ← intResult p fn.results
-  let ⟨(os, Δ), hc⟩ ← code p q d .plain (paramCtx [[], []] fn.params (d.params g)) fn.body
+  let ⟨hr, hresult⟩ ← scalarResult p (d.result g) fn.results
+  let ⟨(os, Δ), hc⟩ ← code p q d (.plain (d.result g)) (paramCtx [[], []] fn.params (d.params g)) fn.body
   let ⟨ho⟩ ← output q g (fn.params.map (·.1)) os
   return ⟨by
     obtain ⟨sp, ho⟩ := ho
+    obtain ⟨_, hi⟩ := hresult
     exact ⟨hb, hs, hg, fun s => (identType p g s).trans ht, fn, hf, os, [], _, sp, Δ, hr, ho, hv,
       hi, by simp, hp, fun _ _ => rfl, hc⟩⟩
 
@@ -661,6 +799,10 @@ private def inputKind : Param → Option Kind
   | (_, .ident _ "string") => some .str
   | _ => none
 
+private def withResult (d : Shape) (g : String) (e : Expr) : Option Shape := do
+  let k ← inputKind ("_", e)
+  return { d with outputs := (g, k) :: d.outputs }
+
 private def withParams (d : Shape) (g : String) (ps : List Field) : Option Shape := do
   let ks ← (ps.flatMap paramsOf).mapM inputKind
   return { d with inputs := (g, ks) :: d.inputs }
@@ -672,8 +814,8 @@ private def classify (q : Eval.Program) (d : Shape) : Decl → Option Shape
     if t = d.name then some d else none
   | .func _ none g ps (some [.mk _ [] (.star ..) _]) _ =>
     withParams { d with makes := g :: d.makes } g ps
-  | .func _ none g ps (some [.mk _ [] (.ident _ "int") _]) _ =>
-    withParams { d with roots := g :: d.roots } g ps
+  | .func _ none g ps (some [.mk _ [] e _]) _ => do
+    withResult (← withParams { d with roots := g :: d.roots } g ps) g e
   | .func _ (some [.mk _ [_] (.star _ (.ident _ t)) _]) g ps results _ => do
     let d ← withParams d g ps
     guard (t = d.name)
@@ -681,8 +823,8 @@ private def classify (q : Eval.Program) (d : Shape) : Decl → Option Shape
     match results, n with
     | none, 0 => return { d with observes := g :: d.observes }
     | none, 1 => return { d with updates := g :: d.updates }
-    | some [.mk _ [] (.ident _ "int") _], 1 => return { d with reads := g :: d.reads }
-    | some [.mk _ [] (.ident _ "int") _], 2 => return { d with changes := g :: d.changes }
+    | some [.mk _ [] e _], 1 => withResult { d with reads := g :: d.reads } g e
+    | some [.mk _ [] e _], 2 => withResult { d with changes := g :: d.changes } g e
     | _, _ => none
   | _ => none
 
@@ -692,7 +834,8 @@ def infer (decls : List Decl) : Option Shape := do
   let [(t, fs)] := q.structs | none
   guard (fs.all fun f => f.1 != "_")
   let bools := ["true", "false"].filter fun x => !(program {} decls).names.contains x && !q.names.contains x
-  let d ← decls.foldlM (classify q) ({ name := t, fields := fs.map (·.1), bools } : Shape)
+  let castInt := !(program {} decls).names.contains "int" && !q.names.contains "int"
+  let d ← decls.foldlM (classify q) ({ name := t, fields := fs.map (·.1), bools, castInt } : Shape)
   guard (!(d.updates ++ d.changes ++ d.reads ++ d.observes ++ d.makes).isEmpty)
   return d
 
@@ -715,9 +858,25 @@ private def boolName (p : Program) (q : Eval.Program) (d : Shape) (x : String) :
     · exact .bool (d := true) hx h.2.2.1 h.2.2.2 hc hc' hg
     · exact .bool (d := false) hx h.2.2.1 h.2.2.2 hc hc' hg⟩
 
+private def conversions (p : Program) (q : Eval.Program) (d : Shape) : Check (ConvertsAgree p q d.sigs) := do
+  if hc : d.castInt = true then
+    let ⟨hg⟩ ← absent (p.globals.lookup "int")
+    let ⟨hf⟩ ← absent (p.funcs.lookup "int")
+    let ⟨ht⟩ ← scalarType p (.ident default "int") .int
+    match hb : Eval.builtin q "int" with
+    | some .toInt =>
+      return ⟨by
+        intro t k h
+        simp [Shape.sigs, hc] at h
+        obtain ⟨rfl, rfl⟩ := h
+        obtain ⟨u, hu, hk⟩ := ht
+        exact ⟨hg, hf, fun s => ⟨u, (identType p "int" s).trans hu, hk⟩, by simp, _, hb, .inl rfl⟩⟩
+    | _ => none
+  else return ⟨by intro t k h; simp [Shape.sigs, hc] at h⟩
+
 private def Valid (p : Program) (q : Eval.Program) (d : Shape) : Prop :=
   (∀ f, CallsAgree p q d.sigs f) ∧ start p 0 [] = some (.ok p, []) ∧
-  ∀ g ∈ d.roots, BasicFunc p q d.sigs g (d.params g) [.int]
+  ∀ g ∈ d.roots, BasicFunc p q d.sigs g (d.params g) [d.result g]
 
 private def verify (decls : List Decl) (d : Shape) :
     Check (Valid (program {} decls) (Eval.program (Pointers.lower decls)) d) := do
@@ -725,6 +884,7 @@ private def verify (decls : List Decl) (d : Shape) :
   let q := Eval.program (Pointers.lower decls)
   let ⟨hv⟩ ← empty p.vars
   let ⟨hi⟩ ← empty p.inits
+  let ⟨hcast⟩ ← conversions p q d
   let ⟨hb⟩ ← every (boolName p q d) d.bools
   let ⟨hs⟩ ← structInfo p q d
   let ⟨hu⟩ ← every (update p q d) d.updates
@@ -751,7 +911,7 @@ private def verify (decls : List Decl) (d : Shape) :
       · intro te k h; cases h
       · intro h; cases h
       · intro h; cases h
-    · intro t k h; cases h
+    · exact hcast
     · intro g ks rs h
       simp [Shape.sigs] at h
       obtain ⟨hg, rfl, rfl⟩ := h
@@ -813,7 +973,7 @@ theorem run_lower_agrees {decls : List Decl} (h : check decls = true)
     (args : Vals (program {} decls) (fun _ => False) [] (d.params g) vs ws) (f : Nat) :
     ∃ n, match applyFunc (Eval.program (Pointers.lower decls)) f g vs with
       | some (.ok v) => ∃ us m, run (program {} decls) n g ws = some (.ok us, m) ∧
-          Returns (program {} decls) (fun _ => False) [.int] m v us
+          Returns (program {} decls) (fun _ => False) [d.result g] m v us
       | some (.error v) => ∃ e m, run (program {} decls) n g ws = some (.error e, m) ∧ v = .panic e
       | none => True := by
   simp only [check, hd] at h
