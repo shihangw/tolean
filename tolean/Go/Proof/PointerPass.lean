@@ -4,7 +4,7 @@ import tolean.Go.Translate.Pointers
 /-! Check the bodies that the pointer pass actually writes. Each successful check
 carries a proof. The public Boolean only asks whether that proof exists.
 
-The check accepts one struct of integer fields and branching bodies with
+The check accepts one struct of scalar fields and branching bodies with
 integer, Boolean and string arguments. It rejects a declaration it cannot
 classify. For each body, `code` builds a candidate in the owner form together
 with a `BasicCode` derivation. `output` compares that candidate with the body
@@ -125,11 +125,11 @@ end
 
 /-! ### Signatures and expressions -/
 
-/-- One struct with integer fields. A lender either returns one scalar or
+/-- One struct with scalar fields. A lender either returns one scalar or
 only the updated receiver. A reader may also have no result. -/
 structure Shape where
   name : String
-  fields : List String
+  fs : List (String × Kind)
   updates : List String := []
   changes : List String := []
   reads : List String := []
@@ -147,9 +147,6 @@ def Shape.result (d : Shape) (g : String) : Kind := (d.outputs.lookup g).getD .i
 /-- The receiver is separate from the ordinary arguments. -/
 def Shape.params (d : Shape) (g : String) : List Kind := (d.inputs.lookup g).getD []
 
-private def fieldKinds (xs : List String) : List (String × Kind) := xs.map (·, .int)
-private abbrev Shape.fs (d : Shape) := fieldKinds d.fields
-
 def Shape.sigs (d : Shape) : Sigs := {
   structs := fun t => if t = d.name then some d.fs else none
   convs := fun x => if x = "int" ∧ d.castInt then some .int else none
@@ -163,12 +160,17 @@ def Shape.sigs (d : Shape) : Sigs := {
     if g ∈ d.reads then some (d.fs, d.params g, [d.result g]) else
     if g ∈ d.observes then some (d.fs, d.params g, []) else none }
 
-private def sameFields : (xs : List (String × Kind)) → (ys : List String) → Check (xs = fieldKinds ys)
+private def sameScalar : (a b : Kind) → Check (a = b)
+  | .int, .int | .bool, .bool | .str, .str => some ⟨rfl⟩
+  | _, _ => none
+
+private def sameFields : (xs ys : List (String × Kind)) → Check (xs = ys)
   | [], [] => some ⟨rfl⟩
-  | (x, .int) :: xs, y :: ys => do
+  | (x, k) :: xs, (y, l) :: ys => do
     let ⟨h⟩ ← test (x = y)
+    let ⟨hk⟩ ← sameScalar k l
     let ⟨ht⟩ ← sameFields xs ys
-    return ⟨by rw [h, ht]; rfl⟩
+    return ⟨by rw [h, hk, ht]⟩
   | _, _ => none
 
 private def point (d : Shape) (k : Option Kind) :
@@ -176,8 +178,13 @@ private def point (d : Shape) (k : Option Kind) :
   match k with
   | some (.point t fs a) => do
     let ⟨ht⟩ ← test (t = d.name)
-    let ⟨hf⟩ ← sameFields fs d.fields
+    let ⟨hf⟩ ← sameFields fs d.fs
     return ⟨a, by rw [ht, hf]⟩
+  | _ => none
+
+private def field (d : Shape) (x : String) : Option {k : Kind // d.fs.lookup x = some k} :=
+  match d.fs.lookup x with
+  | some k => some ⟨k, rfl⟩
   | _ => none
 
 private def intField (d : Shape) (x : String) : Check (d.fs.lookup x = some .int) :=
@@ -340,8 +347,8 @@ private def expression (d : Shape) (b : Mode) (K : String → Option Kind) :
     return ⟨.byte, .byteAt he ht hi⟩
   | .selector _ (.ident _ x) f => do
     let ⟨_, hp⟩ ← point d (K x)
-    let ⟨hf⟩ ← intField d f
-    return ⟨.int, .pointField hp hf⟩
+    let ⟨k, hf⟩ ← field d f
+    return ⟨k, .pointField hp hf⟩
   | .call _ (.selector _ (.ident _ x) g) es false => do
     let ⟨a, hp⟩ ← point d (K x)
     let ⟨hg⟩ ← test (g ∈ d.reads)
@@ -455,17 +462,19 @@ private def updateField (p : Program) (q : Eval.Program) (d : Shape) (b : Mode) 
   let ⟨a, hp⟩ ← point d (Γ.flatten.lookup x)
   let ⟨hw⟩ ← writable a
   let ⟨hn⟩ ← distinctFields d
-  let ⟨hf⟩ ← intField d f
-  let ⟨k, he, ht⟩ ← value d b (Γ.flatten.lookup ·) e .int
+  let ⟨target, hf⟩ ← field d f
+  let ⟨k, he, ht⟩ ← value d b (Γ.flatten.lookup ·) e target
   let lhs := Expr.selector t (.ident u x) f
   if h : op = "=" then
     return ⟨.assign s "=" [lhs] [e], by subst op; exact .assignPoint hp hw hn hf he.uses ht⟩
   else
     match h : Eval.AssignKind.ofString? op with
     | some (.compound o) =>
-      match hk : opKind o .int k with
-      | some .int => return ⟨.assign s "=" [lhs] [.binary s (op.dropEnd 1).toString lhs e],
-          .compoundPoint h hp hw hn hf he.uses hk⟩
+      match hk : opKind o target k with
+      | some result =>
+        let ⟨heq⟩ ← sameScalar result target
+        return ⟨.assign s "=" [lhs] [.binary s (op.dropEnd 1).toString lhs e],
+          .compoundPoint h hp hw hn hf he.uses (by rw [hk, heq])⟩
       | _ => none
     | _ => none
 
@@ -561,13 +570,13 @@ private def code (p : Program) (q : Eval.Program) (d : Shape) (b : Mode) :
       let ⟨o, ho⟩ ← updateField p q d b Γ s sl sx y f "=" (.call sc (.selector t (.ident u x) g) es false)
       let ⟨(os, Δ), h⟩ ← code p q d b Γ ss
       return ⟨(o :: os, Δ), .cons ho h⟩
-    let ⟨ht⟩ ← takes .int (d.result g)
+    let ⟨target, hf⟩ ← field d f
+    let ⟨ht⟩ ← takes target (d.result g)
     let ⟨hg⟩ ← test (g ∈ d.changes ∧ g ∉ d.updates)
     let ⟨hc⟩ ← lender d b Γ sc t u x g es [d.result g] (by simp [Shape.sigs, hg.1, hg.2])
     let ⟨a, hp⟩ ← point d (Γ.flatten.lookup y)
     let ⟨hw⟩ ← writable a
     let ⟨hn⟩ ← distinctFields d
-    let ⟨hf⟩ ← intField d f
     let r := Pointers.resultName 0 s
     let z := Pointers.newName x s
     let ⟨hr⟩ ← test (r ≠ "_" ∧ y ∉ [r,z] ∧ z ≠ "_" ∧ z ≠ r ∧ z ≠ x ∧ r ≠ x)
@@ -825,13 +834,21 @@ private def root (p : Program) (q : Eval.Program) (d : Shape) (g : String) :
 
 /-! ### Checking the whole package -/
 
-private def fieldTypes (p : Program) : (xs : List String) → (ts : List (String × Ty)) →
-    Check (FieldTypes p (fieldKinds xs) ts)
+private def fieldType (p : Program) : (k : Kind) → (t : Ty) → Check (HoldsScalar p k t)
+  | .int, .num n true w => do
+    let ⟨h⟩ ← test (n = "int" ∧ w = 64)
+    return ⟨by rw [h.1, h.2]; exact ⟨"int", rfl⟩⟩
+  | .bool, .bool | .str, .string => some ⟨rfl⟩
+  | _, _ => none
+
+private def fieldTypes (p : Program) : (xs : List (String × Kind)) → (ts : List (String × Ty)) →
+    Check (FieldTypes p xs ts)
   | [], [] => some ⟨.nil⟩
-  | x :: xs, (y, .num n true w) :: ts => do
-    let ⟨h⟩ ← test (x = y ∧ n = "int" ∧ w = 64)
+  | (x, k) :: xs, (y, t) :: ts => do
+    let ⟨h⟩ ← test (x = y)
+    let ⟨hk⟩ ← fieldType p k t
     let ⟨ht⟩ ← fieldTypes p xs ts
-    return ⟨by rw [h.1, h.2.1, h.2.2]; exact .cons ⟨"int", rfl⟩ ht⟩
+    return ⟨by rw [h]; exact .cons hk ht⟩
   | _, _ => none
 
 private def structInfo (p : Program) (q : Eval.Program) (d : Shape) : Check (StructsAgree p q d.sigs) := do
@@ -843,7 +860,7 @@ private def structInfo (p : Program) (q : Eval.Program) (d : Shape) : Check (Str
     match ht : typeOf p (.ident default d.name), hu : under p (.named d.name) with
     | some (.named n), some (.strct ts) =>
       let ⟨hx⟩ ← test (n = d.name)
-      let ⟨hf⟩ ← fieldTypes p d.fields ts
+      let ⟨hf⟩ ← fieldTypes p d.fs ts
       return ⟨by
         intro t ks h
         simp [Shape.sigs] at h
@@ -907,7 +924,8 @@ def infer (decls : List Decl) : Option Shape := do
   guard (fs.all fun f => f.1 != "_")
   let bools := ["true", "false"].filter fun x => !(program {} decls).names.contains x && !q.names.contains x
   let castInt := !(program {} decls).names.contains "int" && !q.names.contains "int"
-  let d ← decls.foldlM (classify q) ({ name := t, fields := fs.map (·.1), bools, castInt } : Shape)
+  let fields ← fs.mapM fun f => do return (f.1, ← inputKind f)
+  let d ← decls.foldlM (classify q) ({ name := t, fs := fields, bools, castInt } : Shape)
   guard (!(d.updates ++ d.changes ++ d.reads ++ d.observes ++ d.makes).isEmpty)
   return d
 

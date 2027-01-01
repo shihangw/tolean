@@ -150,7 +150,6 @@ example : PointerPass.check (.gen (.mk s "var" [.value s ["v"] (some intTy) []])
 -- A bare return in a reader is not a normal exit in the value interpreter.
 example : PointerPass.check (method "Early" [.ret s []] :: decls) = false := by decide +kernel
 
-
 -- Pass three different scalar kinds through an entry point, a constructor and a method.
 private def scalarParams : List Field :=
   [.mk s ["n"] intTy none, .mk s ["ok"] (.ident s "bool") none, .mk s ["msg"] (.ident s "string") none]
@@ -191,7 +190,6 @@ example : PointerPass.check (scalarFunc "Product" "int" arithmetic ::
 example : PointerPass.check (scalarFunc "Sum" "int" (.binary s "+" (.lit s .int "1") (.lit s .int "2")) ::
     decls) = false := by decide +kernel
 
-
 private def negative : Expr := .binary s "<" n (.lit s .int "0")
 private def early : Decl := .func s (some recv) "MaybeSet" scalarParams none (.block s
   [.ifStmt s none negative (.block s [.ret s []]) none, setN])
@@ -207,5 +205,23 @@ example : PointerPass.check (.func s none "Branch" [] intResults (.block s [
     .ifStmt s (some (.assign s ":=" [.ident s "p"] [.unary s "&" lit]))
       (.binary s "<" pf (.lit s .int "0")) (.block s [.ret s [pf]]) none,
     .ret s [.lit s .int "0"]]) :: decls) = false := by decide +kernel
+
+private def counterType (extra : List Field) : Decl :=
+  .gen (.mk s "type" [.type s "Counter" (.structType s (.mk s ["n"] intTy none :: extra)) false])
+private def enabled : Expr := .selector s (.ident s "c") "enabled"
+private def text : Expr := .selector s (.ident s "c") "text"
+private def mixed : List Decl := [
+  counterType [.mk s ["enabled"] (.ident s "bool") none, .mk s ["text"] (.ident s "string") none],
+  .func s (some recv) "Write" scalarParams (some [.mk s [] (.ident s "string") none]) (.block s [
+    .assign s "=" [enabled] [.ident s "ok"],
+    .ifStmt s none enabled (.block s [.assign s "+=" [text] [msg], inc]) none,
+    .ret s [text]])]
+
+example : PointerPass.check (mixed ++ decls.tail) = true := by decide +kernel
+
+-- FieldTypes requires HoldsScalar for each field, even for an empty value struct.
+example : PointerPass.check (counterType [.mk s ["other"] (.ident s "Other") none] ::
+    .gen (.mk s "type" [.type s "Other" (.structType s []) false]) :: decls.tail) = false := by
+  decide +kernel
 
 end tolean.Go.Run.PointerExamples

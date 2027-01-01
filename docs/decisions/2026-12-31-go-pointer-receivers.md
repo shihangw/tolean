@@ -70,7 +70,7 @@ checks the corresponding body against the one that `Eval.program` gets from
 not yet run this check, so pointer code still gets no certificate.
 
 The checker accepts a narrower language than the pass. It needs one struct
-with distinct, nonblank `int` fields.
+with distinct, nonblank fields of type `int`, `bool` or `string`.
 Functions, constructors and methods may take `int`, `bool` and `string`
 arguments. The check matches each argument to the declared parameter in
 order. It rejects pointer parameters and variadic calls. A method must
@@ -100,6 +100,13 @@ initializer must be an assignment or an increment or decrement that the
 pass leaves unchanged. A reader without results must fall through:
 the value interpreter does not handle a bare `return`. Calls to these readers
 as statements are outside the check, even though it checks their bodies.
+
+Nested value structs need a different relation. In `RunEval.lean`, both
+`FieldTypes` and `HasFields` require `HoldsScalar` for each field. It is
+false for a struct. The proof would need recursive field types and values,
+a proof that copying preserves them and a zero value for each nested field.
+The value interpreter uses `basicZeroOf`, which only handles scalar types.
+The checker rejects nested structs rather than treating a struct as a scalar.
 
 ## Alternatives
 
