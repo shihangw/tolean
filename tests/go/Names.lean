@@ -22,3 +22,16 @@ private def fields : String := output
 #guard writes fields "protected false : Bool := _root_.Bool.false"
 #guard writes fields "on : Bool := _root_.Bool.false"
 #guard writes fields "x : _root_.Int := 0"
+
+/-! A receiver, a parameter or a local named like a type of the package hides
+that type, on both paths of the translator. -/
+
+-- The proved path writes the names of a function with such a local from the root.
+#guard writes (output "type t struct{ x int }\nfunc (t t) get() t { return t }" ["t.get"])
+  "def t.get (t : _root_.K.t) : _root_.K.t"
+-- So does the owner form of a pointer receiver.
+#guard writes (output "type t struct{ x int }\nfunc (t *t) inc() { t.x++ }" ["t.inc"])
+  "def t.inc (t : _root_.K.t) : _root_.K.t"
+-- The string translation does it for a type.
+#guard writes (output "type t struct{ x int }\nfunc F(a int) int {\n  t := t{x: a}\n  for a < 10 { a++ }\n  return t.x + a\n}" ["F"])
+  "({ x := a } : _root_.K.t)"

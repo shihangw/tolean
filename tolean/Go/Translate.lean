@@ -123,6 +123,8 @@ structure TState where
   ns : String := ""
   /-- The type names that a field of the structure being written hides. -/
   hidden : List String := []
+  /-- The names that the function being written declares. -/
+  locals : List String := []
   cfg : Config
   file : String := ""
   scopes : List (List Local) := [[]]
@@ -509,7 +511,8 @@ partial def resolveType (e : Expr) : TM Ty := do
 /-- The Lean name of the package's type `n`. -/
 def typeText (n : String) : TM String := do
   let s ← get
-  return if s.hidden.contains n then s!"_root_.{s.ns}.{leanName n}" else leanName n
+  -- A local with the name of the type would capture it.
+  return if s.hidden.contains n || s.locals.contains n then s!"_root_.{s.ns}.{leanName n}" else leanName n
 
 /-- Names that the output uses. A local with such a name gets another one. -/
 def outputNames : List String :=
@@ -1184,7 +1187,7 @@ partial def transComposite (s : Span) (tyExpr : Expr) (elts : List Expr) : TM (S
         | some (_, fty) => parts := parts.push s!"{leanName fname} := {← transExprAs v fty}"
         | none => fail s s!"'{tn}' has no field '{fname}'"
       | other => fail other.span "struct literals must name their fields"
-    return (s!"(\{ {", ".intercalate parts.toList} } : {leanName tn})", ty)
+    return (s!"(\{ {", ".intercalate parts.toList} } : {← typeText tn})", ty)
   | _ => fail s "this composite literal is not supported"
 
 partial def transPureCall (s : Span) (callee : Expr) (args : List Expr) : TM (String × Ty) := do
@@ -1212,7 +1215,7 @@ partial def transPureCall (s : Span) (callee : Expr) (args : List Expr) : TM (St
       -- A conversion to a named type with the same Lean type.
       let (x, _) ← transExpr args.head!
       let _ := td
-      return (s!"({x} : {leanName name})", .named name)
+      return (s!"({x} : {← typeText name})", .named name)
     if (← get).effectful.contains name then fail s s!"'{name}' has effects; call it in its own statement"
     if ((← get).mutating.lookup name).isSome then
       fail s s!"'{name}' writes to a slice argument; call it in its own statement"
@@ -2185,7 +2188,7 @@ partial def transAssign (depth : Nat) (s : Span) (op : String) (lhs rhs : List E
           maps := (field, t) :: maps
         modify fun st => { st with mapOwners := tn :: st.mapOwners }
         let l ← declare n (.named tn) (mapFields := maps)
-        return [indent depth s!"let mut {l.lean} : {leanName tn} := \{}"]
+        return [indent depth s!"let mut {l.lean} : {← typeText tn} := \{}"]
   | _, [.index _ obj key], [value] =>
     let some m ← mapPlace? obj | do
       let target := Expr.index s obj key
@@ -2472,6 +2475,10 @@ def transValue (v : ValueDef) (known : Option (Option Expr × Eval.Val) := none)
     | none => pure t
   return s!"def {leanName v.name} : {← leanType t} := {x}"
 
+/-- The names that a function declares: its receiver, parameters and locals. -/
+def FuncDef.declares (f : FuncDef) : List String :=
+  (f.recv.map (·.1)).toList ++ f.params.map (·.1) ++ Eval.Stmt.declares f.body
+
 def transFunc (f : FuncDef) : TM String := do
   let isEff := (← get).effectful.contains f.name
   let update := (← get).updating.contains f.name
@@ -2483,7 +2490,7 @@ def transFunc (f : FuncDef) : TM String := do
   modify fun s => { s with
     fnName := leanName f.name, loopCount := 0, current := f.name,
     shared := Uses.shared (keepsNoneIn (s.keepsNone.filter fun n => !f.params.any (·.1 == n))) f.body,
-    typeParams := f.typeParams }
+    typeParams := f.typeParams, locals := f.declares }
   unless positions.isEmpty do
     if (← get).cfg.roots.contains f.name then
       fail f.span "a root cannot write to its slice argument, because the result would not show the write"
@@ -2499,7 +2506,7 @@ def transFunc (f : FuncDef) : TM String := do
     if update then
       if isEff || r == "_" then fail f.span "unsupported pointer receiver update"
       modify fun st => { st with changed := [l] }
-    params := params.push s!"({l.lean} : {leanName t})"
+    params := params.push s!"({l.lean} : {← typeText t})"
   for p in f.typeParams do
     if (s.pkg.types.map (·.name) ++ s.pkg.values.map (·.name) ++ s.pkg.funcs.map (·.name)).contains p then
       fail f.span s!"the type parameter '{p}' hides a name of the package"
@@ -2542,7 +2549,7 @@ def transFunc (f : FuncDef) : TM String := do
     | some (_, t) => s!"{leanName t}.{leanName (f.name.drop (t.length + 1)).toString}"
     | none => leanName f.name
   let aux := (← get).aux
-  modify fun s => { s with aux := #[] }
+  modify fun s => { s with aux := #[], locals := [] }
   let defText := s!"def {name} {sigma}{" ".intercalate params.toList} : {monad} := {open_}\n" ++
     "\n".intercalate (rebinds ++ lines)
   return "\n\n".intercalate (aux.toList ++ [defText])
@@ -2823,7 +2830,12 @@ def translatePkg (pkg : Pkg) (cfg : Config) (ns : String) (sources : List String
       let some n := next | continue
       let some f := funcs.find? (·.name == n) | continue
       match pure.find? (·.2.name == n) with
-      | some (d, _) => texts := texts.push (tolean.IR.Decl.print names d)
+      | some (d, _) =>
+        -- A local with the name of a type of the package would capture the
+        -- type, and the functions in the type's namespace.
+        let captured := f.declares.any fun x => pkg.types.any (·.name == x)
+        texts := texts.push (tolean.IR.Decl.print
+          (if captured then { names with namespacePrefix := s!"_root_.{ns}." } else names) d)
       | none =>
         let text ← tryCatch (transFunc f) fun e => do
           -- The string translation may refuse the same function for a reason that
