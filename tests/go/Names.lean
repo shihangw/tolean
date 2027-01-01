@@ -1,4 +1,4 @@
-import tolean.Go.Translate
+import tolean.Go.Certify
 
 /-! Names of the source that a name of the output would capture. The output
 writes the name that it means from the root. -/
@@ -68,3 +68,18 @@ example : Eval.importName "\"example.com/a/errors\"" = "errors" := by decide +ke
 example : Eval.importName "\"errors/\"" = "" := by decide +kernel
 example : Eval.lastPart "errors/" = "" := by decide +kernel
 example : Eval.lastPart "" = "" := by decide +kernel
+
+/-! The certificate of a large package raises `maxRecDepth`, which Lean needs to
+elaborate its list of declarations. A small certificate is as before. -/
+
+private def depth (functions : Nat) : Option String :=
+  let src := String.join <| (List.range functions).map fun i => s!"\nfunc F{i}(a int) int \{ return a }"
+  match tolean.Go.Certify.certify [("k.go", "package k\n" ++ src)] ⟨["F0"], [], []⟩ "K" "K" "KCert" with
+  | .ok c => some <| ((c.text.splitOn "set_option maxRecDepth ")[1]?.map fun rest =>
+      (rest.takeWhile Char.isDigit).toString).getD "default"
+  | .error _ => none
+
+#guard depth 1 == some "default"
+#guard depth 64 == some "20000"
+#guard tolean.Go.Certify.recDepth true 6000 == some 100000
+#guard tolean.Go.Certify.recDepth false 10 == some 20000
