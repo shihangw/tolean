@@ -903,7 +903,14 @@ def Stmt.nameRanges : Stmt → Stmt
     .range sp op k v x (Stmt.nameRanges b)
   | .switchStmt sp i t bsp cs => .switchStmt sp i t bsp (clausesNameRanges cs)
   | .typeSwitch sp i g bsp cs => .typeSwitch sp i g bsp (clausesNameRanges cs)
-  | s => s
+  | .expr sp e => .expr sp e
+  | .assign sp op lhs rhs => .assign sp op lhs rhs
+  | .incDec sp op t => .incDec sp op t
+  | .decl sp d => .decl sp d
+  | .ret sp es => .ret sp es
+  | .brk sp => .brk sp
+  | .cont sp => .cont sp
+  | .deferStmt sp c => .deferStmt sp c
 
 /-- `Stmt.nameRanges` of each statement. -/
 def stmtsNameRanges : List Stmt → List Stmt

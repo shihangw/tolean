@@ -67,10 +67,13 @@ loops have the iterations of a form that the interpreter has already.
 package is read, with the name `_x'` for an element without one. No Go name
 has a `'`, so the name hides nothing. The translator and the interpreter both
 read the functions through it (`Eval.asFunc`), so no proof about loops
-changes, and a certificate covers these loops too.
+changes. A certificate covers these loops where it covers the form that they
+become. So it covers a loop over a local slice or a literal list that changes
+a local. It does not cover a loop that changes no local, or one over `s[a:]` or
+a call.
 
-`for _ := range s` declares no variable, and Go rejects it. Tolean keeps it
-outside the subset.
+`for _ := range s` and `for _, _ := range s` declare no variable, and Go
+rejects them, so Tolean refuses them.
 
 ## Refused
 

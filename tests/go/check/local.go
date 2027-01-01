@@ -122,6 +122,8 @@ const k = 7`, `Example.F == 56`, ""},
 var P = at(0)
 func F() int { return P }`, "", "the first value of 'P' can panic"},
 		{"F", `func F(ys []int) []int { return append([]int{}, ys...) }`, "", "passing a slice with '...' is not supported"},
+		{"F", `func F(ys []int) int { n := 0; for _ := range ys { n++ }; return n }`, "", "this range with ':=' declares no variable"},
+		{"F", `func F(ys []int) int { n := 0; for _, _ := range ys { n++ }; return n }`, "", "this range with ':=' declares no variable"},
 		// `append` can write to an array that another slice shares (#547).
 		{"F", `func F() int { base := make([]int, 0, 4); a := append(base, 1); b := append(base, 2); return a[0]*10 + b[0] }`, "", "append can write to an array that another slice shares"},
 		{"F", `func F() int { xs := make([]int, 0, 4); ys := xs; ys = append(ys, 1); xs = append(xs, 2); return ys[0] }`, "", "another name can share the slice 'ys'"},
