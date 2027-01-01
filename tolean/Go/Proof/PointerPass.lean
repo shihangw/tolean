@@ -4,7 +4,7 @@ import tolean.Go.Translate.Pointers
 /-! Check the bodies that the pointer pass actually writes. Each successful check
 carries a proof. The public Boolean only asks whether that proof exists.
 
-The check accepts one struct of integer fields and straight-line bodies with
+The check accepts one struct of integer fields and branching bodies with
 integer, Boolean and string arguments. It rejects a declaration it cannot
 classify. For each body, `code` builds a candidate in the owner form together
 with a `BasicCode` derivation. `output` compares that candidate with the body
@@ -19,15 +19,6 @@ private def test (P : Prop) [Decidable P] : Check P :=
   if h : P then some ⟨h⟩ else none
 
 /-! ### Comparing the two bodies -/
-
-private def sameList {α : Type} (same : (a b : α) → Check (a = b)) :
-    (as bs : List α) → Check (as = bs)
-  | [], [] => some ⟨rfl⟩
-  | a :: as, b :: bs => do
-    let ⟨ha⟩ ← same a b
-    let ⟨hs⟩ ← sameList same as bs
-    return ⟨by rw [ha, hs]⟩
-  | _, _ => none
 
 -- Compare only syntax in the checked fragment. In particular, compare the spans
 -- that BasicCode shares between the two programs.
@@ -86,7 +77,20 @@ private def sameExprs : (as bs : List Expr) → Check (as = bs)
 
 end
 
+mutual
+
 private def sameStmt : (a b : Stmt) → Check (a = b)
+  | .block s as, .block t bs => do
+    let ⟨h⟩ ← test (s = t)
+    let ⟨hs⟩ ← sameStmts as bs
+    return ⟨by rw [h, hs]⟩
+  | .ifStmt s i c body els, .ifStmt t j c' body' els' => do
+    let ⟨h⟩ ← test (s = t)
+    let ⟨hi⟩ ← sameOptional i j
+    let ⟨hc⟩ ← sameExpr c c'
+    let ⟨hb⟩ ← sameStmt body body'
+    let ⟨he⟩ ← sameOptional els els'
+    return ⟨by rw [h, hi, hc, hb, he]⟩
   | .assign s op l r, .assign t op' l' r' => do
     let ⟨h⟩ ← test (s = t ∧ op = op')
     let ⟨hl⟩ ← sameExprs l l'
@@ -101,6 +105,23 @@ private def sameStmt : (a b : Stmt) → Check (a = b)
     let ⟨he⟩ ← sameExprs es fs
     return ⟨by rw [h, he]⟩
   | _, _ => none
+
+private def sameStmts : (as bs : List Stmt) → Check (as = bs)
+  | [], [] => some ⟨rfl⟩
+  | a :: as, b :: bs => do
+    let ⟨ha⟩ ← sameStmt a b
+    let ⟨hs⟩ ← sameStmts as bs
+    return ⟨by rw [ha, hs]⟩
+  | _, _ => none
+
+private def sameOptional : (a b : Option Stmt) → Check (a = b)
+  | none, none => some ⟨rfl⟩
+  | some a, some b => do
+    let ⟨h⟩ ← sameStmt a b
+    return ⟨by rw [h]⟩
+  | _, _ => none
+
+end
 
 /-! ### Signatures and expressions -/
 
@@ -494,13 +515,46 @@ private def one (p : Program) (q : Eval.Program) (d : Shape) (b : Mode) (Γ : Ct
       .exprCall (s := s) hc⟩
   | _ => none
 
+-- BasicCode.ite takes the same initializer in both bodies. Check that the
+-- pass did not need to rewrite it, then keep its variables in scope for both arms.
+private def initializer (p : Program) (q : Eval.Program) (d : Shape) (b : Mode) (Γ : Ctx) :
+    (i : Option Stmt) → Option {Δ : Ctx // simple i ∧ CodeFor p q d b Γ (.opt i) (.opt i) Δ}
+  | none => some ⟨Γ, rfl, .none⟩
+  | some st => do
+    let ⟨hi⟩ ← test (simple (some st) = true)
+    let ⟨(o, Δ), ho⟩ ← one p q d b Γ st
+    let ⟨he⟩ ← sameStmt o st
+    return ⟨Δ, hi, .some (by subst o; exact ho)⟩
+
+mutual
+
+private def branch (p : Program) (q : Eval.Program) (d : Shape) (b : Mode) (Γ : Ctx) :
+    (s : Stmt) → Option {r : Stmt × Ctx // CodeFor p q d b Γ (.stmt r.1) (.stmt s) r.2}
+  | .block s ss => do
+    let ⟨(os, _), h⟩ ← code p q d b ([] :: Γ) ss
+    return ⟨(.block s os, Γ), .block h⟩
+  | .ifStmt s i c body els => do
+    let ⟨Δ, hi, hinit⟩ ← initializer p q d b ([] :: Γ) i
+    let ⟨.bool, hc⟩ ← expression d b (Δ.flatten.lookup ·) c | none
+    let ⟨(body', _), hb⟩ ← branch p q d b Δ body
+    let ⟨(els', _), he⟩ ← optionalBranch p q d b Δ els
+    return ⟨(.ifStmt s i c body' els', Γ), .ite hi hinit hc.uses hb he⟩
+  | .ret s es => do
+    let ⟨vs, h⟩ ← atEnd p q d Γ s b es
+    return ⟨(.ret s vs, Γ), h⟩
+  | st => one p q d b Γ st
+
+private def optionalBranch (p : Program) (q : Eval.Program) (d : Shape) (b : Mode) (Γ : Ctx) :
+    (s : Option Stmt) → Option {r : Option Stmt × Ctx // CodeFor p q d b Γ (.opt r.1) (.opt s) r.2}
+  | none => some ⟨(none, Γ), .none⟩
+  | some st => do
+    let ⟨(o, Δ), h⟩ ← branch p q d b Γ st
+    return ⟨(some o, Δ), .some h⟩
+
 private def code (p : Program) (q : Eval.Program) (d : Shape) (b : Mode) :
     (Γ : Ctx) → (ss : List Stmt) → Option {r : List Stmt × Ctx //
       CodeFor p q d b Γ (.list r.1) (.list ss) r.2}
   | Γ, [] => some ⟨([], Γ), .nil⟩
-  | Γ, [.ret s es] => do
-    let ⟨vs, h⟩ ← atEnd p q d Γ s b es
-    return ⟨([.ret s vs], Γ), .cons h .nil⟩
   | Γ, .assign s "=" [.selector sl (.ident sx y) f]
       [.call sc (.selector t (.ident u x) g) es false] :: ss => do
     if g ∈ d.reads then
@@ -528,9 +582,27 @@ private def code (p : Program) (q : Eval.Program) (d : Shape) (b : Mode) :
       .fieldCall (s := s) (T := d.name) (fs := d.fs) (.inl ⟨a, hp, hw⟩) hn hf ht
         hr.1 rfl hr.2.1 hh hc h⟩
   | Γ, s :: ss => do
-    let ⟨(o, Γ'), ho⟩ ← one p q d b Γ s
+    let ⟨(o, Γ'), ho⟩ ← branch p q d b Γ s
     let ⟨(os, Δ), h⟩ ← code p q d b Γ' ss
     return ⟨(o :: os, Δ), .cons ho h⟩
+
+end
+
+mutual
+
+-- For a function with a result, require a return at the end of every arm.
+private def returns : Stmt → Bool
+  | .ret .. => true
+  | .block _ ss => returnsList ss
+  | .ifStmt _ _ _ t (some e) => returns t && returns e
+  | _ => false
+
+private def returnsList : List Stmt → Bool
+  | [] => false
+  | [s] => returns s
+  | _ :: ss => returnsList ss
+
+end
 
 /-! ### Functions and methods -/
 
@@ -539,7 +611,7 @@ private def output (q : Eval.Program) (name : String) (args : List String) (ss :
   match h : q.funcs.lookup name with
   | some (xs, .block sp body) =>
     let ⟨hx⟩ ← test (xs = args)
-    let ⟨hb⟩ ← sameList sameStmt body ss
+    let ⟨hb⟩ ← sameStmts body ss
     return ⟨⟨sp, by rw [hx, hb]⟩⟩
   | _ => none
 
@@ -661,7 +733,7 @@ private def change (p : Program) (q : Eval.Program) (d : Shape) (g : String) :
   let ⟨fn, h₁, h₂, h₃, hm, hv⟩ ← methodInfo p q d g
   let ⟨(r, te), hp, ht, hx, hy, hps⟩ ← receiver p d g fn.params
   let ⟨hr, hresult⟩ ← scalarResult p (d.result g) fn.results
-  guard (Pointers.returns fn.body)
+  guard (returnsList fn.body)
   let ⟨(os, Δ), hc⟩ ← code p q d (.change r (d.result g))
     (paramCtx [[(r, .point d.name d.fs .lent)], []] fn.params.tail (d.params g)) fn.body
   let ⟨ho⟩ ← output q (Eval.methodName d.name g) (fn.params.map (·.1)) os
@@ -677,7 +749,7 @@ private def read (p : Program) (q : Eval.Program) (d : Shape) (g : String) :
   let ⟨fn, h₁, h₂, h₃, hm, hv⟩ ← methodInfo p q d g
   let ⟨(r, te), hp, ht, hx, hy, hps⟩ ← receiver p d g fn.params
   let ⟨hr, hresult⟩ ← scalarResult p (d.result g) fn.results
-  guard (Pointers.returns fn.body)
+  guard (returnsList fn.body)
   let ⟨(os, Δ), hc⟩ ← code p q d (.plain (d.result g))
     (paramCtx [[(r, .point d.name d.fs .read)], []] fn.params.tail (d.params g)) fn.body
   let ⟨ho⟩ ← output q (Eval.methodName d.name g) (fn.params.map (·.1)) os
@@ -709,7 +781,7 @@ private def functionInfo (p : Program) (q : Eval.Program) (g : String) :
   match p.funcs.lookup g with
   | some fn =>
     let ⟨hv⟩ ← test (fn.variadic = false)
-    guard (Pointers.returns fn.body)
+    guard (returnsList fn.body)
     return ⟨fn, hb, hs, hg, rfl, hv⟩
   | _ => none
 

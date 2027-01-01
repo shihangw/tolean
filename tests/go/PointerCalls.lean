@@ -191,4 +191,21 @@ example : PointerPass.check (scalarFunc "Product" "int" arithmetic ::
 example : PointerPass.check (scalarFunc "Sum" "int" (.binary s "+" (.lit s .int "1") (.lit s .int "2")) ::
     decls) = false := by decide +kernel
 
+
+private def negative : Expr := .binary s "<" n (.lit s .int "0")
+private def early : Decl := .func s (some recv) "MaybeSet" scalarParams none (.block s
+  [.ifStmt s none negative (.block s [.ret s []]) none, setN])
+private def choose : Decl := .func s (some recv) "Choose" scalarParams intResults (.block s [
+  .ifStmt s (some (.assign s ":=" [.ident s "v"] [field])) (.ident s "ok")
+    (.block s [.ret s [.ident s "v"]])
+    (some (.ifStmt s none negative (.block s [get]) (some (.block s [setN, get]))))])
+
+example : PointerPass.check (early :: choose :: decls) = true := by decide +kernel
+
+-- BasicCode requires the same initializer in both trees, so a rewritten one fails.
+example : PointerPass.check (.func s none "Branch" [] intResults (.block s [
+    .ifStmt s (some (.assign s ":=" [.ident s "p"] [.unary s "&" lit]))
+      (.binary s "<" pf (.lit s .int "0")) (.block s [.ret s [pf]]) none,
+    .ret s [.lit s .int "0"]]) :: decls) = false := by decide +kernel
+
 end tolean.Go.Run.PointerExamples

@@ -70,7 +70,7 @@ checks the corresponding body against the one that `Eval.program` gets from
 not yet run this check, so pointer code still gets no certificate.
 
 The checker accepts a narrower language than the pass. It needs one struct
-with distinct, nonblank `int` fields. It accepts straight-line bodies.
+with distinct, nonblank `int` fields.
 Functions, constructors and methods may take `int`, `bool` and `string`
 arguments. The check matches each argument to the declared parameter in
 order. It rejects pointer parameters and variadic calls. A method must
@@ -95,7 +95,9 @@ before it sets the field, even when `x` and `y` name the same variable.
 
 The check fails on pointer copies and reassignment to an existing pointer.
 It rejects package variables, including methods that write them. It also
-rejects branching and loops. A reader without results must fall through:
+rejects loops. It accepts `if`, `else if`, `else` and early returns. An
+initializer must be an assignment or an increment or decrement that the
+pass leaves unchanged. A reader without results must fall through:
 the value interpreter does not handle a bare `return`. Calls to these readers
 as statements are outside the check, even though it checks their bodies.
 
