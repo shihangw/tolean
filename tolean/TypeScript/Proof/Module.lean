@@ -181,7 +181,7 @@ theorem declareTopLevel_global {sp : Span} {name : String} {s s' : Ctx} {u : Uni
     split at h
     · simp at h
     · rename_i hg
-      exact Bool.eq_false_iff.mpr hg
+      exact (Bool.or_eq_false_iff.mp (Bool.eq_false_iff.mpr hg)).1
 
 end State
 
@@ -314,7 +314,10 @@ theorem checkTypeParams_ok {sp : Span} {named : String → Bool} :
     simp only [ite_state] at h
     split at h
     · simp at h
-    · simp only [pure_bind, bind_ok, get_ok] at h
+    simp only [pure_bind, ite_state] at h
+    split at h
+    · simp at h
+    · simp only [bind_ok, get_ok] at h
       obtain ⟨c, s₂, ⟨rfl, rfl⟩, h⟩ := h
       obtain ⟨c', s₂', ⟨rfl, rfl⟩, h⟩ := h
       simp only [ite_state] at h

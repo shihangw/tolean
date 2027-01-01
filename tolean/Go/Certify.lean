@@ -788,7 +788,7 @@ def structDecoder (structs : Structs) (ns name : String) (fields : List (String 
     s!"def {dec} : Val → {ty}\n" ++
     s!"  | .strct [{pats}] => \{ {inits} }\n" ++
     s!"  | _ => default\n\n" ++
-    s!"@[simp] theorem {dec}_{enc} (v : {ty}) : {dec} ({enc} v) = v := by\n" ++
+    s!"@[simp] theorem dec.{tolean.IR.identName s!"{name}_enc"}.{tolean.IR.identName name} (v : {ty}) : {dec} ({enc} v) = v := by\n" ++
     s!"  cases v; simp [{dec}, {enc}]\n"
 
 /-- The loops of a body, outer ones first. -/
