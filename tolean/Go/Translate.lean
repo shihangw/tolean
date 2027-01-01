@@ -526,10 +526,11 @@ def rootName (t : Ty) (lt : String) : String :=
   else lt
 
 /-- `name`, a name that the output takes from Lean, as `full` when a field of
-the structure that is being written has the name `head`. The field would
-capture it. -/
+the structure that is being written or a type of the package has the name
+`head`. It would capture the name. -/
 def outside (head name : String) (full : String := "_root_." ++ name) : TM String := do
-  return if (← get).hidden.contains head then full else name
+  let s ← get
+  return if s.hidden.contains head || s.pkg.types.any (·.name == head) then full else name
 
 /-- The Lean type for `t`. `State` is the state type of the current function, for
 interface types. -/
@@ -2361,9 +2362,10 @@ partial def transRange (mode : Mode) (depth : Nat) (s : Span) (op : Option Strin
       s!"\{{leanName p} : Type} ") ++
     if st.inEffectful then s!"\{{st.stateVar} : Type} " else ""
   let fixedParams ← fixed.toList.mapM fun l => do return s!"({l.lean} : {← leanType l.ty})"
+  let unitTy ← leanType (.tuple [])
   let header := s!"def {loopName} {sigmaBinder}{" ".intercalate fixedParams} :\n    Int → List {← leanType elemTy} → " ++
     String.join (← written.toList.mapM fun l => do return s!"{← leanType l.ty} → ") ++
-    s!"{monad} (Sum {if written.isEmpty then "Unit" else writtenTy} {resTy})"
+    s!"{monad} (Sum {if written.isEmpty then unitTy else writtenTy} {resTy})"
   let ws := written.toList.map (·.lean)
   let nilCase := if ws.isEmpty then indent 1 s!"| _, [] => pure (.inl ())" else
     indent 1 s!"| _, [], {", ".intercalate ws} => pure (.inl {tupleOf ws})"
@@ -2419,10 +2421,14 @@ def transType (td : TypeDef) : TM String := do
       | .int | .bool | .string | .byte => pure ()
       | _ => basic := false
       -- A method `T.M` is in the namespace of `T`, where a field with the name
-      -- of a Lean type or value, such as `Int`, would capture it. A protected
-      -- field is read only as `x.Int`.
-      let method := (← get).pkg.funcs.any fun f => f.recv.any (·.2 == td.name)
-      let mark := if method && outputNames.contains fname then "protected " else ""
+      -- of a Lean type or value, such as `Int`, or of a declaration of the
+      -- package, such as `T` itself, would capture it. A protected field is
+      -- read only as `x.Int`.
+      let pkg := (← get).pkg
+      let method := pkg.funcs.any fun f => f.recv.any (·.2 == td.name)
+      let captures := outputNames.contains fname || pkg.types.any (·.name == fname) ||
+        pkg.funcs.any (·.name == fname) || pkg.values.any (·.name == fname)
+      let mark := if method && captures then "protected " else ""
       lines := lines ++ [s!"  {mark}{leanName fname} : {lt} := {← zeroOf t}"]
     modify fun s => { s with hidden := [] }
     return "\n".intercalate lines ++
