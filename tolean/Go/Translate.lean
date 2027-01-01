@@ -2276,6 +2276,10 @@ partial def transRange (mode : Mode) (depth : Nat) (s : Span) (op : Option Strin
     (key value : Option Expr) (iterable : Expr) (body : Stmt)
     (counted : Option (String × Ty) := none) : TM (List String) := do
   if op == some "=" then fail s "range with '=' is not supported"
+  if op == some ":=" && counted.isNone && (key.toList ++ value.toList).all (fun
+      | .ident _ "_" => true
+      | _ => false) then
+    fail s "this range with ':=' declares no variable"
   let called := slicesInCall (← get).mutating
   let (xs, elemTy) ← match counted with
     | some items => pure items
