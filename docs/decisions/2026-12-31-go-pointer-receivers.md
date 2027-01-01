@@ -70,11 +70,21 @@ checks the corresponding body against the one that `Eval.program` gets from
 not yet run this check, so pointer code still gets no certificate.
 
 The checker accepts a narrower language than the pass. It needs one struct
-with distinct, nonblank `int` fields. It accepts straight-line bodies with no
-parameters except a named pointer receiver. An entry function returns one
-`int`. A method returns one `int` or nothing. A constructor returns one
-unnamed pointer. The example `Add(n int)` above illustrates the pass, not a
-program this checker accepts.
+with distinct, nonblank fields of type `int`, `bool` or `string`.
+Functions, constructors and methods may take `int`, `bool` and `string`
+arguments. The check matches each argument to the declared parameter in
+order. It rejects pointer parameters and variadic calls. A method must
+have a named pointer receiver. An entry function returns one scalar of
+these types. A method can return one scalar or nothing. A constructor
+returns one unnamed pointer.
+
+Scalar expressions can call functions and readers. They include arithmetic,
+comparisons and short-circuit Boolean operators. The checker also accepts
+string concatenation and byte indexing. A byte can be compared with a byte
+or an in-range constant, or converted to `int`. The proof excludes binary
+operations on two untyped integers. Go evaluates them at arbitrary precision.
+It also excludes `len` on strings because the value interpreter would need a
+length limit that the pass does not supply.
 
 A local can start with `p := &T{}` or a call to a constructor. A constructor
 can return either of these expressions or its own fresh local. The checker
@@ -85,9 +95,18 @@ before it sets the field, even when `x` and `y` name the same variable.
 
 The check fails on pointer copies and reassignment to an existing pointer.
 It rejects package variables, including methods that write them. It also
-rejects branching and loops. A reader without results must fall through:
+rejects loops. It accepts `if`, `else if`, `else` and early returns. An
+initializer must be an assignment or an increment or decrement that the
+pass leaves unchanged. A reader without results must fall through:
 the value interpreter does not handle a bare `return`. Calls to these readers
 as statements are outside the check, even though it checks their bodies.
+
+Nested value structs need a different relation. In `RunEval.lean`, both
+`FieldTypes` and `HasFields` require `HoldsScalar` for each field. It is
+false for a struct. The proof would need recursive field types and values,
+a proof that copying preserves them and a zero value for each nested field.
+The value interpreter uses `basicZeroOf`, which only handles scalar types.
+The checker rejects nested structs rather than treating a struct as a scalar.
 
 ## Alternatives
 

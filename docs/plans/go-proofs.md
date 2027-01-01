@@ -255,16 +255,34 @@ or panic of the value interpreter for a checked entry function. The proof
 assumes 64-bit `int`. It does not prove termination. Pointer code still gets
 no certificate.
 
-The checker accepts one struct of nonblank `int` fields and straight-line
-bodies. The only parameter allowed is a named pointer receiver. An entry
-function returns one `int`, and a constructor returns one fresh pointer.
-A method can return one `int` or nothing. A changing method can end in an
+The checker accepts one struct with distinct, nonblank fields. Fields and
+parameters can have type `int`, `bool` or `string`. Methods also
+take a named pointer receiver. The checker rejects variadic calls and pointer
+parameters. The entry theorem requires related argument values. An entry
+function returns one scalar of those types. A constructor returns a fresh
+pointer. A method can return one scalar or nothing. A changing method can end in an
 explicit `return`. A resultless reader must fall through. The proof checks
 that exit but not a call to such a reader as a statement.
 
+Scalar expressions include arithmetic, comparisons and Boolean operations.
+The checker also handles string concatenation and byte indexing. It leaves
+out operations on two untyped integers and `len` on strings.
+
 Local pointers start with `p := &T{}` or a constructor call. The check
 rejects reassignment such as `p = &T{}` and pointer copies. Package variables
-and methods that write them stay outside. So do loops and branches.
+and methods that write them stay outside. So do loops. The checker handles
+`if` and `else` with early returns. It rejects initializers that the pass
+rewrites.
+
+Nested structs fail the check. Before accepting them, replace the scalar
+field premise in `FieldTypes` and `HasFields` with a recursive relation and
+prove that both interpreters agree on copying and zero values. The checker
+can then track more than one struct.
+
+Loops also fail the check. The rules `BasicCode.count` and `BasicCode.while`
+can handle some integer loops. A checker still has to verify the bounds,
+the writes in the body and the output of the pass. The range rules need
+slices, which the pointer checker does not track.
 
 ## Local slices
 
