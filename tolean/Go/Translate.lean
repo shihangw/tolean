@@ -1729,8 +1729,9 @@ def leanResults : TM (List Ty) := do
 
 mutual
 
-/-- The statement holds a `break` that ends the statement around it. A `break`
-in a nested loop or `switch` ends that one instead. -/
+/-- The statement can run a `break` that ends the statement around it. A `break`
+in a nested loop or `switch` ends that one instead, and one after a statement
+that `exits` never runs. -/
 def breaks : Stmt → Bool
   | .brk _ => true
   | .block _ ss => anyBreaks ss
@@ -1739,15 +1740,11 @@ def breaks : Stmt → Bool
 
 def anyBreaks : List Stmt → Bool
   | [] => false
-  | s :: ss => breaks s || anyBreaks ss
+  | s :: ss => breaks s || (!exits s && anyBreaks ss)
 
 def optBreaks : Option Stmt → Bool
   | none => false
   | some s => breaks s
-
-end
-
-mutual
 
 /-- The statement after this one never runs (Go specification, "Terminating
 statements"). A `break` or a `continue` counts too. -/
@@ -1784,7 +1781,9 @@ def leaveSwitch : List Stmt → Except Span (List Stmt)
   | [] => pure []
   | .brk _ :: _ => pure []
   | s :: rest => do
-    unless breaks s do return s :: (← leaveSwitch rest)
+    if !breaks s then
+      if exits s then return [s]
+      return s :: (← leaveSwitch rest)
     -- Each `break` in the last statement only ends its own branch.
     if rest.isEmpty || exits s then return [← leaveStmt s]
     let rest ← leaveSwitch rest
