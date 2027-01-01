@@ -357,8 +357,8 @@ can index the result of an append to a local integer list literal when both
 lists have simple elements and the local has no other binding. The proof
 requires the two statements to be consecutive in the same block. A branch
 or a loop can enclose both. A loop then starts each iteration with a fresh
-slice. The certificate generator admits up to eight bounds checks on these
-lists per function. Ten in one branch can exhaust the proof budget.
+slice. A function that uses this can have at most four index checks, because
+more can exhaust the proof budget.
 
 A loop that grows one slice across iterations still needs a bound. For
 `for i := a; i < b; i++`, start with the length before the loop and add
@@ -458,11 +458,12 @@ The former 56 failing certificate packages all compile. Of these, 51 now
 certify the root; five already refused the root and now compile its helper's
 certificate.
 
-The enumerator now covers 1,598 cases. The 30 append cases add 16 roots
-that Lean accepts and 14 refusals. Across the full set, Lean accepts 740
+The enumerator now covers 1,603 cases. The 35 append cases add 20 roots
+that Lean accepts and 15 refusals. Across the full set, Lean accepts 744
 certificate packages. Two more time out in the loop step:
 `ScaleHelperArmL1B09` and `ScaleHelperArmL1B10`. Both also time out on
-main at `f9e77243` with identical translations and certificates.
+main at `f9e77243` with identical translations and certificates
+([#623](https://github.com/shihangw/tolean/issues/623)).
 
 Struct comparisons now simplify their fields in the per-construct pass.
 The loop-step proof now composes sequential statements before it opens

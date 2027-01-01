@@ -726,8 +726,8 @@ append. The literal and the append must be the only two bindings of `xs`.
 They must be consecutive in the same block. A branch can enclose both
 statements but cannot guard just the append. The elements can be constants,
 unchanged parameters or simple arithmetic on them. A call in an element
-or a later write can prevent that certificate. The value proof allows up
-to eight index checks on these enlarged slices per function.
+or a later write can prevent that certificate. A function that reads such
+a slice by index can have at most four index checks in total.
 
 The check covers the whole package. If any function uses `make`, a map or
 another form of `append`, no pointer code in the package gets a certificate,
@@ -736,8 +736,8 @@ and append to it in the next statement on each iteration. It cannot grow
 a slice declared outside the loop. The check also excludes `len` of
 anything but a local slice that it accepts.
 A function that neither uses pointers nor calls code that does keeps its
-usual theorem. A function that passes the check can also miss its value theorem. For example, two indexed writes
-followed by a read get none
+usual theorem. A function that passes the check can also miss its value
+theorem. For example, two indexed writes followed by a read get none
 ([#406](https://github.com/shihangw/tolean/issues/406)).
 
 Two loop forms can read and update fields or call methods:
@@ -791,8 +791,8 @@ The [decision record](../decisions/2026-12-04-go-compositional-links.md)
 lists the lemmas and the remaining admission limits.
 
 The shape enumerator checks every emitted certificate, including one that
-covers only a helper. Of the 30 shapes for append, 16 get certificates
-that Lean accepts. The other 14 fall outside the rule above. The
+covers only a helper. Of the 35 shapes for append, 20 get certificates
+that Lean accepts. The other 15 fall outside the rule above. The
 [plan](../plans/go-proofs.md#compositional-go-link-lemmas) records the
 results for the full set.
 

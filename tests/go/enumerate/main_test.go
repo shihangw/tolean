@@ -38,7 +38,7 @@ func TestScalingFamilies(t *testing.T) {
 			required++
 		}
 	}
-	if len(all()) != 1598 || required != 330 {
+	if len(all()) != 1603 || required != 334 {
 		t.Fatalf("got %d total cases and %d required roots", len(all()), required)
 	}
 }
@@ -54,7 +54,7 @@ func TestAppended(t *testing.T) {
 			t.Errorf("%s: invalid Go source: %v", c.name, err)
 		}
 	}
-	if len(names) != 30 {
+	if len(names) != 35 {
 		t.Fatalf("got %d append cases", len(names))
 	}
 }

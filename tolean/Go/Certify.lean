@@ -580,8 +580,8 @@ each of these holds:
   flat slice is no binding, but a write to a slice of slices or strings
   that the function also reads is. An integer list literal can also have
   one append of literal items as its only other binding, immediately after
-  the literal in the same block (`appendedLiterals`). This extension covers
-  up to eight index checks on such lists in the function.
+  the literal in the same block (`appendedLiterals`). A function that uses
+  this has at most four index checks on any slice.
 - An index that ends in a byte of a string reads at most three levels.
 - An index in a loop body reads at most three levels.
 - Outside a loop, an index of a local list literal reads one level, and
@@ -640,14 +640,15 @@ def deepIndex (free : List String) (depths : List (String × Nat)) (params : Lis
   let item (n : String) :=
     params.any (fun (m, t) => m == n && !(t matches .list _)) && once n == 0
   let appended := appendedLiterals item body
-  -- Ten reads after adjacent appends in one branch exhaust the heartbeat
-  -- limit (AppendBranchL10R1). Count bounds checks rather than sliceAt:
-  -- the panic arm can repeat the expression that the success arm reads.
+  -- Eight such lists, each read under its own `if` in one loop, exhaust the
+  -- heartbeat limit. Reads of other slices add to the same cost, so count
+  -- them too. Count bounds checks rather than sliceAt: the panic arm can
+  -- repeat the expression that the success arm reads.
   let checks := es.countP fun
-    | .ext .sliceFault (.var n :: _) => appended.contains n
+    | .ext .sliceFault _ => true
     | _ => false
   let extended (n : String) :=
-    checks ≤ 8 && appended.contains n && !(params.any (·.1 == n)) && bound.countP (·.1 == n) == 2
+    checks ≤ 4 && appended.contains n && !(params.any (·.1 == n)) && bound.countP (·.1 == n) == 2
   -- A parameter or a local list literal whose items index nothing.
   let literal (n : String) :=
     (params.any (·.1 == n) && once n == 0) || extended n || (once n == 1 && bound.any fun

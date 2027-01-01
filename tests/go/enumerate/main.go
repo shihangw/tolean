@@ -636,18 +636,22 @@ func scaling() []kase {
 // one or more positions to exercise the cost of the link proof.
 func appended() []kase {
 	var out []kase
-	for _, block := range []string{"Straight", "Branch", "Loop", "Arms", "Conditional", "Gap"} {
-		for _, shape := range [][2]int{{1, 1}, {1, 4}, {4, 2}, {8, 1}, {10, 1}} {
+	for _, block := range []string{"Straight", "Branch", "Loop", "Arms", "LoopArms", "Conditional", "Gap"} {
+		for _, shape := range [][2]int{{1, 1}, {1, 4}, {2, 2}, {4, 1}, {5, 1}} {
 			lists, reads := shape[0], shape[1]
 			var b strings.Builder
 			b.WriteString("package p\nfunc F(i, v int) int {\ns := 0\n")
 			switch block {
 			case "Branch":
 				b.WriteString("if v > 0 {\n")
-			case "Loop":
+			case "Loop", "LoopArms":
 				b.WriteString("for j := 0; j < 2; j++ {\n")
 			}
 			read := func(n int) {
+				if block == "LoopArms" {
+					fmt.Fprintf(&b, "if v > %d {\n", n)
+					defer b.WriteString("}\n")
+				}
 				for r := 0; r < reads; r++ {
 					fmt.Fprintf(&b, "s += a%d[i + %d]\n", n, r)
 				}
@@ -675,7 +679,7 @@ func appended() []kase {
 			for n := 0; block != "Arms" && n < lists; n++ {
 				read(n)
 			}
-			if block == "Branch" || block == "Loop" {
+			if block == "Branch" || block == "Loop" || block == "LoopArms" {
 				b.WriteString("}\n")
 			}
 			b.WriteString("return s\n}\n")
@@ -737,7 +741,7 @@ type result struct {
 func requiresRoot(name string) bool {
 	if strings.HasPrefix(name, "Append") {
 		return !strings.HasPrefix(name, "AppendConditional") && !strings.HasPrefix(name, "AppendGap") &&
-			!strings.Contains(name, "L10R")
+			!strings.Contains(name, "L5R")
 	}
 	return strings.HasPrefix(name, "Compare") || strings.HasPrefix(name, "Sequential") ||
 strings.HasPrefix(name, "Conditions") || strings.HasPrefix(name, "Scale")

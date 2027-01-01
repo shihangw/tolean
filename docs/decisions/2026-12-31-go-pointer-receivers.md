@@ -174,11 +174,12 @@ lists must have elements that `literalItem` admits. The link proof then
 sees a list of the same kind as a single literal. Calls or other indexes
 in the elements stay outside this rule.
 
-The certificate generator limits this rule to eight bounds checks on
-these lists per function. In the enumerator, ten lists in a single branch
-exhaust Lean's heartbeat limit even when each append directly follows its
-literal. Eight work. The generator counts the checks, not the reads in the
-IR, because the code for a panic can repeat the indexed expression.
+A function that uses this rule can have at most four index checks, on any
+slice. Eight lists that a loop reads, each under its own `if`, exhaust
+Lean's heartbeat limit. So do ten lists in a single branch. The limit
+stays well below both, and it counts reads of other slices because they
+add to the same proof. The generator counts the checks, not the reads in
+the IR, because the code for a panic can repeat the indexed expression.
 
 ## Loops
 
