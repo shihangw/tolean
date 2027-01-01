@@ -69,9 +69,12 @@ can give different panics. `orderKeyed_sound` in `Proof/Expr.lean` proves that
 the reordered elements have the same values and checks, and the differential
 generator shuffles the keys of some literals.
 
-A field cannot have a name that Lean declares for every structure, such as
-`mk` or `rec` (`Pure.structureNames`). Both translators refuse it, because
-Lean cannot compile the output.
+A field, a method of a struct type or an interface method cannot have a name that
+Lean declares for every structure, such as `mk` or `rec`
+(`Pure.structureNames`). Both translators refuse it, because Lean cannot compile
+the output. The output writes an interface as a structure with a field for each
+method, so the limit covers interface methods too. A method of any other type may
+have such a name, because the output declares no structure for the type.
 
 ## `==` and `!=` on structs
 
