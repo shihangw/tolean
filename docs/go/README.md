@@ -723,13 +723,18 @@ integer. This step needs no bound on the values of the elements.
 
 The value certificate can also cover a read such as `xs[i]` after this
 append. The literal and the append must be the only two bindings of `xs`.
-Their elements can be constants, unchanged parameters or simple arithmetic
-on them. A call in an element or a later write can prevent that certificate.
+They must be consecutive in the same block. A branch can enclose both
+statements but cannot guard just the append. The elements can be constants,
+unchanged parameters or simple arithmetic on them. A call in an element
+or a later write can prevent that certificate. The value proof allows up
+to eight index checks on these enlarged slices per function.
 
 The check covers the whole package. If any function uses `make`, a map or
 another form of `append`, no pointer code in the package gets a certificate,
-even when that function is not a root. An `append` in a loop is one such
-form. So is `len` of anything but a local slice that the check accepts.
+even when that function is not a root. A loop can declare a fresh slice
+and append to it in the next statement on each iteration. It cannot grow
+a slice declared outside the loop. The check also excludes `len` of
+anything but a local slice that it accepts.
 A function that neither uses pointers nor calls code that does keeps its
 usual theorem. A function that passes the check can also miss its value theorem. For example, two indexed writes
 followed by a read get none
@@ -786,10 +791,10 @@ The [decision record](../decisions/2026-12-04-go-compositional-links.md)
 lists the lemmas and the remaining admission limits.
 
 The shape enumerator checks every emitted certificate, including one that
-covers only a helper. Across 1,568 shapes, Lean accepts 726 complete
-certificate packages and rejects none. The admission rules have
-not changed, so chained indexes and the existing depth limits still
-receive explicit refusal reasons.
+covers only a helper. Of the 30 shapes for append, 16 get certificates
+that Lean accepts. The other 14 fall outside the rule above. The
+[plan](../plans/go-proofs.md#compositional-go-link-lemmas) records the
+results for the full set.
 
 The loop-step proof links each sequential branch before it opens the next
 statement. Successful arms join inside the encoded state, and a helper

@@ -161,13 +161,24 @@ This proof does not change the value interpreter's length limit or require
 an extra premise from the caller. The original `BasicCode.append` rule
 still uses that limit. Both rules use the same proof for the backing array.
 The checker rejects keyed literals, spread arguments, intervening statements
-and repeated growth of the same slice.
+and repeated growth of the same slice. A loop can declare a fresh slice
+and append to it on each iteration, but cannot grow a slice declared
+outside the loop.
 
 The value certificate can cover a later indexed read when the integer
 list literal and the append are the only bindings of that local. Both
+bindings must be consecutive in the same block of `IR.Body`. The flat
+list of bindings cannot tell whether a condition guards only the append.
+Such a condition can double the number of cases in the link proof. Both
 lists must have elements that `literalItem` admits. The link proof then
 sees a list of the same kind as a single literal. Calls or other indexes
 in the elements stay outside this rule.
+
+The certificate generator limits this rule to eight bounds checks on
+these lists per function. In the enumerator, ten lists in a single branch
+exhaust Lean's heartbeat limit even when each append directly follows its
+literal. Eight work. The generator counts the checks, not the reads in the
+IR, because the code for a panic can repeat the indexed expression.
 
 ## Loops
 

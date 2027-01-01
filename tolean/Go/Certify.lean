@@ -541,6 +541,20 @@ def bodyIndexDepth (depths : List (String × Nat)) (params : List (String × IR.
   let calls := (callArgs body).map (·.1) ++ es.filterMap (fun | .call r _ => some r.name | _ => none)
   calls.foldl (fun m c => max m ((depths.lookup c).getD 0)) own
 
+/-- An integer list literal and its append must be consecutive bindings in
+one block. A flat list of bindings loses the branch or loop between them.
+An append behind a condition would split the proof at each such list. -/
+private def appendedLiterals (item : String → Bool) : IR.Body → List String
+  | .let n (.list xs .int) (.let m (.ext .sliceAppend [.var x, .list ys .int]) rest) =>
+    let more := appendedLiterals item rest
+    if n == m && n == x && xs.all (literalItem item) && ys.all (literalItem item) then n :: more else more
+  | .let _ _ rest | .letLifted _ _ rest | .letTuple _ _ rest | .letArray _ _ _ rest
+  | .bind _ _ _ rest | .bindLift _ _ _ _ rest | .letBorrow _ _ _ _ _ _ rest => appendedLiterals item rest
+  | .ite _ a b | .letState _ a b | .matchTag _ _ _ _ _ a b | .matchNull _ _ a b
+  | .handle a _ b | .fold _ _ a _ b _ | .letCall _ _ _ _ _ _ _ a _ b =>
+    appendedLiterals item a ++ appendedLiterals item b
+  | _ => []
+
 /-- Why the function with `params`, result `ret` and `body` indexes in a
 way that the link proof cannot afford, or `none` when it can (#406, #425).
 The proof unfolds and splits each index again, and when an index takes its
@@ -564,7 +578,10 @@ each of these holds:
   parameters that hold no slice, a local that indexes one of them once, or
   an index of one of them, where none is bound again. A single write to a
   flat slice is no binding, but a write to a slice of slices or strings
-  that the function also reads is.
+  that the function also reads is. An integer list literal can also have
+  one append of literal items as its only other binding, immediately after
+  the literal in the same block (`appendedLiterals`). This extension covers
+  up to eight index checks on such lists in the function.
 - An index that ends in a byte of a string reads at most three levels.
 - An index in a loop body reads at most three levels.
 - Outside a loop, an index of a local list literal reads one level, and
@@ -622,13 +639,15 @@ def deepIndex (free : List String) (depths : List (String × Nat)) (params : Lis
   -- literal that the proof may index.
   let item (n : String) :=
     params.any (fun (m, t) => m == n && !(t matches .list _)) && once n == 0
-  -- An append of literal items to a local integer list literal still gives
-  -- the link proof a list of literal items. Require exactly these two bindings.
+  let appended := appendedLiterals item body
+  -- Ten reads after adjacent appends in one branch exhaust the heartbeat
+  -- limit (AppendBranchL10R1). Count bounds checks rather than sliceAt:
+  -- the panic arm can repeat the expression that the success arm reads.
+  let checks := es.countP fun
+    | .ext .sliceFault (.var n :: _) => appended.contains n
+    | _ => false
   let extended (n : String) :=
-    !(params.any (·.1 == n)) && (match bound.filter (·.1 == n) with
-      | [(_, some (.list xs .int)), (_, some (.ext .sliceAppend [.var x, .list ys .int]))] =>
-        x == n && xs.all (literalItem item) && ys.all (literalItem item)
-      | _ => false)
+    checks ≤ 8 && appended.contains n && !(params.any (·.1 == n)) && bound.countP (·.1 == n) == 2
   -- A parameter or a local list literal whose items index nothing.
   let literal (n : String) :=
     (params.any (·.1 == n) && once n == 0) || extended n || (once n == 1 && bound.any fun

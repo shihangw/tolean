@@ -38,7 +38,23 @@ func TestScalingFamilies(t *testing.T) {
 			required++
 		}
 	}
-	if len(all()) != 1568 || required != 314 {
+	if len(all()) != 1598 || required != 330 {
 		t.Fatalf("got %d total cases and %d required roots", len(all()), required)
+	}
+}
+
+func TestAppended(t *testing.T) {
+	names := map[string]bool{}
+	for _, c := range appended() {
+		if names[c.name] || len(c.roots) != 1 || c.roots[0] != "F" {
+			t.Errorf("%s: duplicate case or missing root", c.name)
+		}
+		names[c.name] = true
+		if _, err := format.Source([]byte(c.source)); err != nil {
+			t.Errorf("%s: invalid Go source: %v", c.name, err)
+		}
+	}
+	if len(names) != 30 {
+		t.Fatalf("got %d append cases", len(names))
 	}
 }

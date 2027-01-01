@@ -354,7 +354,11 @@ length on success. The kernel checks the sum against the largest signed
 64-bit integer. The store proof covers both reuse and allocation, without
 a new input premise or a change to the value interpreter. The certificate
 can index the result of an append to a local integer list literal when both
-lists have simple elements and the local has no other binding.
+lists have simple elements and the local has no other binding. The proof
+requires the two statements to be consecutive in the same block. A branch
+or a loop can enclose both. A loop then starts each iteration with a fresh
+slice. The certificate generator admits up to eight bounds checks on these
+lists per function. Ten in one branch can exhaust the proof budget.
 
 A loop that grows one slice across iterations still needs a bound. For
 `for i := a; i < b; i++`, start with the length before the loop and add
@@ -452,9 +456,13 @@ each operation after its arguments have values. The index and write lemmas
 commute with the encoder, and the branch lemmas preserve the condition.
 The former 56 failing certificate packages all compile. Of these, 51 now
 certify the root; five already refused the root and now compile its helper's
-certificate. The enumerator now covers 1,568 cases: 494 compiled roots,
-825 refused roots and 249 shapes outside the translator. Lean accepts
-726 complete certificate packages and rejects none.
+certificate.
+
+The enumerator now covers 1,598 cases. The 30 append cases add 16 roots
+that Lean accepts and 14 refusals. Across the full set, Lean accepts 740
+certificate packages. Two more time out in the loop step:
+`ScaleHelperArmL1B09` and `ScaleHelperArmL1B10`. Both also time out on
+main at `f9e77243` with identical translations and certificates.
 
 Struct comparisons now simplify their fields in the per-construct pass.
 The loop-step proof now composes sequential statements before it opens
