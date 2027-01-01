@@ -239,11 +239,17 @@ because each of them would otherwise extend the string translation.
 Ordinary translation keeps a list of writes, newest first. It counts each
 key once for `len`. A local struct can hold maps if each field starts with a
 fresh map. Copies stay refused because a copy would share those writes.
-Iteration stays refused because Go does not specify the order. The store
-interpreter already handles map entries, including a missing key. The value
-interpreter and the proved translator have no map type yet. They need
-lookup, update and a proof that the list gives the store result, including
-the zero value for a missing key.
+Iteration stays refused because Go does not specify the order.
+
+`Spec/IntMap.lean` defines the contents of a local `map[int]int`. The
+operations in `IR/IntMap.lean` agree with the store on evaluated operands
+(`Proof/IntMap.lean`). A missing key gives zero and a false second result.
+A write to a nil map panics. No program uses these operations yet.
+
+Next, [restrict map access to the owner](../decisions/2027-01-01-go-map-owners.md)
+in both the value interpreter and the IR evaluator. The proof must cover
+the order of operand evaluation before a write and the two results of a
+lookup. The proved translator and its certificates still exclude maps.
 
 ## Local pointers
 

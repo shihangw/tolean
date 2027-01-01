@@ -727,7 +727,7 @@ They must be consecutive in the same block. A branch can enclose both
 statements but cannot guard just the append. The elements can be constants,
 unchanged parameters or simple arithmetic on them. A call in an element
 or a later write can prevent that certificate. A function that reads such
-a slice by index can have at most four index checks in total.
+a slice by index can have at most four slice index checks in total.
 
 The check covers the whole package. If any function uses `make`, a map or
 another form of `append`, no pointer code in the package gets a certificate,
