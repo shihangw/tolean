@@ -134,6 +134,23 @@ a proof that copying preserves them and a zero value for each nested field.
 The value interpreter uses `basicZeroOf`, which only handles scalar types.
 The checker rejects nested structs rather than treating a struct as a scalar.
 
+## Local slices
+
+The checker uses the same ownership rules for slice writes that the store
+proof uses. It does not take `Owned.check` as a hypothesis. For an unkeyed
+`[]int` literal in a short declaration, `BasicCode.defineNew` gives the
+local sole ownership of the new array. The checker verifies the element
+type and zero value in both programs. It compares the literal and its
+elements with the code that the pass wrote.
+
+`BasicCode.assignElem` requires an owner and preserves that ownership.
+The code may read an element, including in a return expression. It cannot
+copy the slice, pass it to a call or return it. The source theorem keeps
+its conclusion for an index panic. Slice parameters, other element types,
+`make`, `len`, reslicing and `range` stay outside the check. So does
+`append`: the store proof needs a length limit that the value certificate
+does not impose.
+
 ## Loops
 
 The checker compares the entire loop that the pass writes with the loop
