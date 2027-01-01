@@ -6,11 +6,17 @@
 # The files are independent, so they run in parallel, one job for each CPU.
 # CHECK_OBLIGATIONS=0 separates the shared obligations preflight from a
 # bounded shard; run bash ./checkObligations.sh separately before using it.
+# CORPUS_ONLY=1 certifies only the files named as arguments and skips every other
+# check. The private test set uses it, because CI runs the others already.
 # CERT_SPLIT=1 checks parser, translation and function proofs in separate
 # importing modules, caching only successfully kernel-checked phases.
 set -euo pipefail
 cd "$(dirname "$0")"
-if [ "${CHECK_OBLIGATIONS:-1}" != 0 ]; then
+corpus_only=${CORPUS_ONLY:-0}
+if [ "$corpus_only" = 1 ] && [ "$#" = 0 ]; then
+  echo "CORPUS_ONLY=1 needs the files to certify"; exit 1
+fi
+if [ "$corpus_only" != 1 ] && [ "${CHECK_OBLIGATIONS:-1}" != 0 ]; then
   bash ./checkObligations.sh
 fi
 export T=$PWD/../../.lake/build/bin/tolean
@@ -46,6 +52,7 @@ JS
 # These files translate, but their certificate obligations cannot yet be
 # stated over the parameters. Check the refusal rather than counting a skip.
 for f in corpus/certify/reject/*.ts; do
+  [ "$corpus_only" != 1 ] || break
   expected=$(sed -n 's|^// expect: ||p' "$f" | head -1)
   [ -n "$expected" ] || { echo "FAIL: no refusal expected in $f"; exit 1; }
   "$T" translate "$f" "$work/Refused.lean" Refused >/dev/null
@@ -92,7 +99,7 @@ checkProject() {
   done
 }
 # The first shard checks the projects, so that the others do not repeat them.
-if [ -z "${SHARD:-}" ] || [ "${SHARD%/*}" = 1 ]; then
+if [ "$corpus_only" != 1 ] && { [ -z "${SHARD:-}" ] || [ "${SHARD%/*}" = 1 ]; }; then
   for dir in corpus/certify/projects/accept/*/ corpus/certify/projects/reject/*/; do
     checkProject "${dir%/}" || exit 1
   done
@@ -225,7 +232,9 @@ shard=${SHARD:-1/1}
 k=${shard%/*} n=${shard#*/}
 jobs=${JOBS:-$(nproc 2>/dev/null || sysctl -n hw.ncpu)}
 {
-  if [ "$#" -gt 0 ]; then
+  if [ "$corpus_only" = 1 ]; then
+    printf '%s\n' "$@"
+  elif [ "$#" -gt 0 ]; then
     printf '%s\n' "$@" "$work"/Samples/*.ts
   else
     printf '%s\n' corpus/translate/accept/*.ts corpus/certify/accept/*.ts corpus/parse/accept/*.ts ../certificates/*.ts "$work"/Samples/*.ts
