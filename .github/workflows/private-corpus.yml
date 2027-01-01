@@ -1,0 +1,39 @@
+# Starts the private test set for each push to a pull request. The cases are
+# in the private repository shihangw/tolean-internal, and its workflow
+# check.yml runs them on the merge of the pull request into main. It writes the
+# commit status `private-corpus` on the head of the pull request. Branch
+# protection requires that status, so a pull request whose run did not start,
+# has not finished or failed cannot merge.
+#
+# The code of a pull request can read the private cases while it runs, so this
+# starts nothing for a pull request from a fork. A maintainer reads its code
+# first and then starts the run by hand. AGENTS.md describes it.
+#
+# It runs as the workflow on main and never checks out the pull request. The
+# token is in an environment that only main can use, so a pull request cannot
+# read it with a changed workflow.
+name: private-corpus
+
+on:
+  pull_request_target:
+    types: [opened, synchronize, reopened]
+    branches: [main]
+
+permissions: {}
+
+jobs:
+  start:
+    name: start the private test set
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment: private-corpus
+    steps:
+      - env:
+          # It can start workflows in shihangw/tolean-internal, and nothing else.
+          GH_TOKEN: ${{ secrets.TOLEAN_INTERNAL_TOKEN }}
+          PULL: ${{ github.event.pull_request.number }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: >-
+          gh workflow run check.yml --repo shihangw/tolean-internal --ref main
+          -f pull="$PULL" -f head="$HEAD"
