@@ -823,7 +823,10 @@ it by the name in the source. The number type parameter is `N`, or `N1`,
 `corpus/translate/leanNames.ts` checks it. A Lean keyword, such as `def` or
 `where`, is still refused as a name. The name of a declaration or of a type
 parameter cannot contain `$`, because Lean allows it only in a quoted name and
-a certificate builds other names from this one.
+a certificate builds other names from this one. A field cannot be named `mk`,
+`rec`, `casesOn` or another name that Lean declares for every structure, and
+that includes a string of the keys of a `Record`. A tag field is left out of
+the structure, so it may have such a name.
 
 ### Imports
 

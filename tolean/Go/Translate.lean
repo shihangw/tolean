@@ -2401,7 +2401,7 @@ def transType (td : TypeDef) : TM String := do
     let mut basic := true
     let mut names := []
     for (fname, ty) in structFieldNames fields do
-      if Pure.structureNames.contains fname then
+      if tolean.IR.structureNames.contains fname then
         fail ty.span s!"a field cannot have the name '{fname}', which Lean declares for every structure; choose another name"
       let t ← match ty with
         | .mapType pos k v => do
@@ -2431,7 +2431,7 @@ def transType (td : TypeDef) : TM String := do
     let stateVar := (← get).stateVar
     let mut lines := [s!"structure {leanName td.name} ({stateVar} : Type) where"]
     for (_, m) in used do
-      if Pure.structureNames.contains m then
+      if tolean.IR.structureNames.contains m then
         fail td.type.span s!"an interface method cannot have the name '{m}', which Lean declares for every structure; choose another name"
       let some (params, results) ← ifaceMethod td.name m | fail td.type.span s!"no method {m}"
       let ps ← params.mapM leanType
@@ -2720,7 +2720,7 @@ def translatePkg (pkg : Pkg) (cfg : Config) (ns : String) (sources : List String
   for f in funcs do
     let some (_, t) := f.recv | continue
     let m := f.name.drop (t.length + 1) |>.toString
-    if Pure.structureNames.contains m && types.any (fun td => td.name == t && td.type matches .structType ..) then
+    if tolean.IR.structureNames.contains m && types.any (fun td => td.name == t && td.type matches .structType ..) then
       throw s!"{f.file}:{f.span.start.line}:{f.span.start.col}: a method of a struct type cannot have the name '{m}', which Lean declares for every structure; choose another name"
   let effectful := findEffectful pkg reached
   let typeOrder := topoOrder (types.map (·.name)) (declDeps pkg)

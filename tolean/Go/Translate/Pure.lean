@@ -197,13 +197,7 @@ have: one that `nameOK` accepts, a keyword that the printer quotes, or one of
 `freeHere`. -/
 def bindOK (name : String) : Bool := nameOK name || quotedOK name || freeHere.contains name
 
-/-- Names that Lean declares in the namespace of a structure, so that neither a
-field nor a method of a struct type can have one. -/
-def structureNames : List String :=
-  ["mk", "rec", "recOn", "casesOn", "noConfusion", "noConfusionType", "ctorIdx",
-    "_sizeOf_1", "_sizeOf_inst"]
-
-def fieldOK (name : String) : Bool := bindOK name && !structureNames.contains name
+def fieldOK (name : String) : Bool := bindOK name && !tolean.IR.structureNames.contains name
 
 /-- The type of the subset that a predeclared type name names. -/
 def basicType : String → Option Ty

@@ -6243,6 +6243,10 @@ def Ty.namesSelfWithList (self : DeclRef) (args : List Ty) : List Ty → Bool
 
 end
 
+/-- Why a field of a structure may not have the name `field`. -/
+def structureNameRefusal (field : String) : String :=
+  s!"a field cannot have the name '{field}', which Lean declares for every structure; choose another name"
+
 def translateInterface (s : Span) (exported : Bool) (name : String) (typeParams : List String)
     (fields : List Field) : TM IR.Decl := do
   let name ← checkName s name
@@ -6263,6 +6267,9 @@ def translateInterface (s : Span) (exported : Bool) (name : String) (typeParams 
         reject f.span s!"'{field}' would hide the type parameter {field} in Lean; choose another name"
       let type ← translateFieldType f.span f.optional field f.type (translateType f.type)
       unless fieldTy 16 type do reject f.span "a field may not hold a function or a regular expression"
+      -- The structure leaves a tag field out, so a tag may have any name.
+      if IR.structureNames.contains field && !(type.lean matches .tag _) then
+        reject f.span (structureNameRefusal field)
       -- Lean's kernel accepts a structure that refers to itself only with
       -- its own type parameters, in order.
       unless type.namesSelfWith ⟨(← get).file, name⟩ (typeParams.map .param) do
@@ -6438,6 +6445,8 @@ def translateRecord (exported : Bool) (name : String) (key value : TypeExpr) :
   let type ← isolated (translateType value)
   if let some m := info.members.find? leanReserved.contains then
     reject key.span s!"name '{m}' is reserved in Lean, so it cannot name a field of the Record"
+  if let some m := info.members.find? IR.structureNames.contains then
+    reject key.span (structureNameRefusal m)
   let fields := info.members.map fun m => (m, type)
   modify fun c =>
     { c with structs := c.structs ++ [{ file := c.file, name, exported, fields, key := some info.ref }] }
