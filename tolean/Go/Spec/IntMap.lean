@@ -8,7 +8,8 @@ namespace tolean.Go
 
 /-- `nil` is the zero value, a nil map. `make` gives a distinct empty map
 (Go specification, "Map types", "The zero value" and "Making slices, maps
-and channels"). The list keeps one entry per key, not an iteration order. -/
+and channels"). The operations preserve distinct keys
+(see `Proof/IntMap.lean`). The list does not specify an iteration order. -/
 inductive IntMap where
   | nil
   | live (entries : List (Int × Int))
