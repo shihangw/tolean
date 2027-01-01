@@ -835,8 +835,8 @@ structure LoopCalls where
   /-- A mixed package has two IR tables. A loop with calls must use the
   same table as the link theorem that uses it. -/
   program : String := "ir"
-  /-- When provided, the functions that run a loop, directly or through a call. -/
-  loopUsers : Option (List String) := none
+  /-- The functions that run a loop, directly or through a call. -/
+  loopUsers : List String := []
   /-- The definitions that unfold a call: `ir` and the printed functions. -/
   defs : List String := []
   /-- The loop lemmas of the functions before this one. -/
@@ -851,14 +851,16 @@ structure LoopCalls where
   encoders : List String := []
 
 /-- The type of `e` where the locals have the types `env`, when it is plain
-to see: a literal, a local, a list with its element type, or an integer
-operation. -/
+to see: a literal, a local, a list with its element type, a struct or an
+integer operation. -/
 def exprTy (env : List (String × IR.Ty)) : IR.Expr → Option IR.Ty
   | .int _ => some .int
   | .bool _ => some .bool
   | .string _ => some .string
   | .var n => env.lookup n
   | .list _ t => some (.list t)
+  | .struct _ ref [] => some (.struct ref)
+  | .structUpdate base _ => exprTy env base
   | .intOp .. => some .int
   | .ext .wrap64 _ => some .int
   | .ext .sliceLen _ => some .int
@@ -920,7 +922,7 @@ def loopLemma (names : tolean.IR.Names) (fname lname : String) (params : List (S
     -- Each local of the state, then each other local that the body reads:
     -- its name, Lean type, encoder and decoder.
     let codec (n : String) : Except String (String × String × String × String) := do
-      let some t := typed.lookup n | throw unsupported
+      let some t := typed.lookup n | throw s!"cannot infer the type of local '{n}' for the loop certificate"
       let some (ty, enc) := encoder calls.structs calls.ns t | throw unsupported
       let some dec := decoder calls.structs t | throw unsupported
       return (n, ty, enc, dec)
@@ -1004,7 +1006,7 @@ def loopLemma (names : tolean.IR.Names) (fname lname : String) (params : List (S
       -- Unrelated loop lemmas unfold decoders that a step with only ordinary
       -- calls does not need. With a condition loop this can make simp recurse.
       (let calleeLoops := withCalls && !calls.loops.isEmpty &&
-         calls.loopUsers.all fun users => callRefs.any users.contains
+         callRefs.any calls.loopUsers.contains
        let extra := calls.encoders ++ (if !withCalls then [] else calls.defs) ++
          (if calleeLoops then calls.loops ++ loopSimps else [])
        let extra := extra.eraseDups
@@ -1301,7 +1303,7 @@ def certify (files : List (String × String)) (cfg : Translate.Config)
     let seenLoops := if legacy then legacyLoopNames else loopNames
     let original := independent.contains name
     let calls : LoopCalls := {
-      loopUsers := if shape.isSome then some loopUsers else none
+      loopUsers
       depth := if legacy then legacyDepths else depths
       defs := "ir" :: encoders ++
         seen.map fun c => s!"_root_.{transNs}.{tolean.IR.identName c}"

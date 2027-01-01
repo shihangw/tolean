@@ -717,6 +717,16 @@ Both forms allow `break`. Only the first allows `continue`, because in the
 second it would skip the increment. The pointer check excludes nested loops,
 `range` and other conditions. See the [plan](../plans/go-proofs.md#local-pointers).
 
+The loop certificate can use the result of a reader in a local, as in
+`s = s + t.Get(i)` or `v := t.Get(i)`. The proof needs the type of each
+local the loop reads. It can infer the receiver type from `t := &T{}`
+and keep it after a field update. If it cannot infer a local's type, the
+command names that local.
+
+The proved path also handles field writes in these two loop forms without
+pointers. This can change the printed definition. A fold can replace a
+separate recursive loop helper.
+
 The pointer check can relate an early `return` in a loop, but the value
 certificate cannot cover that loop. The command reports the missing theorem.
 The check alone says nothing if the value interpreter gives no result.

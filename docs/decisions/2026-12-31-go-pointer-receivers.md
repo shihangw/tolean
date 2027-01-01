@@ -142,7 +142,14 @@ body. In particular, `p.f = e` replaces the value of `p`. The guard
 `countedBodySafe` therefore protects `p` just as it protects a variable in
 `p = e`. The proof in `Proof/Bound.lean` shows that the update preserves
 what the bound reads. The same guard sees the assignment that takes back
-the result of a changing method.
+the result of a changing method. This guard also lets the proved path
+translate field writes in counted and condition loops without pointers.
+
+A loop can read a receiver without changing it. The certificate recovers
+its type from the struct literal or field update that bound it. The loop
+proof uses the loop lemmas of earlier functions only if the body calls a
+function that runs a loop, directly or through another call. Otherwise
+those lemmas can make the simplifier recurse on unrelated local values.
 
 A counted loop has the form `for i := a; i < b; i++`. The condition form
 `for i < b { …; i++ }` uses a fresh internal counter. The body may read

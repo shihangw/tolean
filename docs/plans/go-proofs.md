@@ -304,7 +304,15 @@ The upper bound must not read the counter. The body may not change or
 shadow the counter or a name that the upper bound reads, apart from the
 final increment in the second form. The checker tests these conditions on
 the owner body, including the assignments that method calls produce.
-A field assignment changes the whole struct for this test.
+A field assignment changes the whole struct for this test. The same guard
+allows a counted loop or a condition loop to update fields on the proved
+path in a package without pointers.
+
+The loop proof needs the types of the locals it reads. It can recover the
+type of a receiver from a struct literal, including the one that the pass
+writes for `&T{}`. A read such as `s = s + t.Get(i)` can then have a
+certificate even though the loop never writes `t`. The proof uses loop
+lemmas for calls only when a callee can run a loop.
 
 Both forms admit field updates, method calls and `break`. A counted loop
 also admits `continue`. The checker rejects a `continue` that could skip
