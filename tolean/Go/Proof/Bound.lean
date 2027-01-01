@@ -360,6 +360,27 @@ theorem assign_multi (sp : Span) (op : String) (a b : Expr) (ls rhs : List Expr)
             · simp at h
         · simp at safe
 
+-- A field update replaces the whole struct in the environment. The guard
+-- protects its name in exactly the same way as for a local assignment.
+theorem assign_field (sp sf sx : Span) (x f : String) (e : Expr) (ρ : Eval.Env) (o : Eval.Outcome)
+    (safe : Eval.countedBodySafe K (.assign sp "=" [.selector sf (.ident sx x) f] [e]) = true)
+    (hk : Keep K ρ0 ρ)
+    (h : Eval.execStmt p fuel ρ (.assign sp "=" [.selector sf (.ident sx x) f] [e]) = some o) :
+    OK K ρ0 ρ o := by
+  simp only [Eval.countedBodySafe, Bool.not_eq_true'] at safe
+  rw [Eval.execStmt.eq_def] at h
+  simp only at h
+  refine ok_withValue (fun v o h => ?_) h
+  simp only [bind, Option.bind] at h
+  split at h
+  · simp at h
+  · dsimp only at h
+    split at h
+    · simp at h
+    · simp only [pure, Option.some.injEq] at h
+      subst h
+      exact step_set hk safe _
+
 theorem assign_index (sp si sx : Span) (x : String) (i e : Expr) (ρ : Eval.Env) (o : Eval.Outcome)
     (safe : Eval.countedBodySafe K (.assign sp "=" [.index si (.ident sx x) i] [e]) = true) (hk : Keep K ρ0 ρ)
     (h : Eval.execStmt p fuel ρ (.assign sp "=" [.index si (.ident sx x) i] [e]) = some o) : OK K ρ0 ρ o := by
@@ -431,6 +452,7 @@ theorem flat_ok (s : Stmt) (hf : isFlat s = true) (ρ : Eval.Env) (o : Eval.Outc
   unfold Eval.countedBodySafe at safe
   split at safe
   · exact assign_ident p fuel K ρ0 _ _ _ _ _ ρ o (by simpa [Eval.countedBodySafe] using safe) hk h
+  · exact assign_field p fuel K ρ0 _ _ _ _ _ _ ρ o (by simpa [Eval.countedBodySafe] using safe) hk h
   · exact assign_index p fuel K ρ0 _ _ _ _ _ _ ρ o (by simpa [Eval.countedBodySafe] using safe) hk h
   · exact assign_multi p fuel K ρ0 _ _ _ _ _ _ ρ o (by simpa [Eval.countedBodySafe] using safe) hk h
   · exact incdec_ok p fuel K ρ0 _ _ _ _ ρ o (by simpa [Eval.countedBodySafe] using safe) hk h

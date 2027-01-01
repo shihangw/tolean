@@ -561,6 +561,7 @@ slice whose length alone the bound reads, which keeps the length
 their frame proof is available. -/
 def countedBodySafe (fixed : List String) : Stmt → Bool
   | .assign _ _ [.ident _ name] [_] => !fixedName fixed name
+  | .assign _ "=" [.selector _ (.ident _ name) _] [_] => !fixedName fixed name
   | .assign _ "=" [.index _ (.ident _ name) _] [_] => !fixed.contains name
   -- `a, b := g(…)`, as a call of a function that assigns state gives.
   | .assign _ _ (l₁ :: l₂ :: ls) [_] =>

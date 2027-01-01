@@ -485,8 +485,7 @@ theorem Sum_loop1 (fs : List (tolean.DeclRef × List String × tolean.Go.IR.Body
     rcases hn with rfl <;> simp [h0]
   · intro ρ s x hI
     have h0 := hI
-    generalize tolean.Go.Certify.decAt tolean.Go.Certify.decInt ρ "s" = c0 at *
-    go_loop_link [tolean.Go.Certify.setNames, lookup_set_self, lookup_set_ne, isSome_lookup_set, Id.run, h0, enc.Point, eq.Point, ir, _root_.Loopscope.Pick, _root_.Loopscope.Twice, Pick_loop1, tolean.Go.Certify.decAt, tolean.Go.Certify.setNames, tolean.Go.IR.Expr.items, List.foldl_map, List.foldlM_map, afterFold, Function.comp_def]
+    go_link [tolean.Go.Certify.setNames, lookup_set_self, lookup_set_ne, isSome_lookup_set, Id.run, h0, enc.Point, eq.Point, ir, _root_.Loopscope.Pick, _root_.Loopscope.Twice]
   · intro ρ hI
     have h0 := hI
     simp [tolean.Go.Certify.setNames, set_of_lookup h0]

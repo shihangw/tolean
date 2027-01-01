@@ -972,6 +972,30 @@ def elseStatements : Option Stmt → List Stmt
 
 mutual
 
+/-- Keep range loops on their existing translation path. The bound proof now
+allows a field update in a counted loop. Admitting the same update in a
+range loop can change its printed result type because the index operation
+on the proved path can panic. Only the forms in `countedBodySafe` matter. -/
+private def writesField : Stmt → Bool
+  | .assign _ "=" [.selector ..] [_] => true
+  | .block _ ss => writesFields ss
+  | .ifStmt _ none _ t none => writesField t
+  | .ifStmt _ none _ t (some e) => writesField t || writesField e
+  | .switchStmt _ none _ _ cs => clausesWriteField cs
+  | _ => false
+
+private def writesFields : List Stmt → Bool
+  | [] => false
+  | s :: ss => writesField s || writesFields ss
+
+private def clausesWriteField : List CaseClause → Bool
+  | [] => false
+  | .mk _ _ ss :: cs => writesFields ss || clausesWriteField cs
+
+end
+
+mutual
+
 /-- The names that a statement may assign. -/
 def stmtChanges : Stmt → List String
   | .assign _ _ lhs _ => lhs.filterMap fun
@@ -1324,6 +1348,7 @@ def translateStmts (ctx : Ctx) (env : Env) (tail : Tail) : Nat → List Stmt →
       if x == "_" || x == s then reject sp "the element of a range loop needs its own name"
       unless Eval.countedBodySafe [x, s] (.block bsp ss) do
         reject sp "a range body must not change its element or the slice, or contain another loop"
+      if writesFields ss then reject sp "field assignments in a range loop use the other translation"
       let some l := env.lookup s | reject sp "the subset ranges only over a local slice"
       let .slice t := l.type | reject sp "the subset ranges only over a local slice"
       let inner ← declare env sp x t
@@ -1343,6 +1368,7 @@ def translateStmts (ctx : Ctx) (env : Env) (tail : Tail) : Nat → List Stmt →
         reject sp "the index and the element of a range loop need their own names"
       unless Eval.countedBodySafe [i, s] (.block bsp (b :: body)) do
         reject sp "a range body must not change its index or the slice, or contain another loop"
+      if writesFields (b :: body) then reject sp "field assignments in a range loop use the other translation"
       let some l := env.lookup s | reject sp "the subset ranges only over a local slice"
       let .slice _ := l.type | reject sp "the subset ranges only over a local slice"
       let ss := Stmt.assign bsp ":=" [.ident xsp x] [.index sp (.ident ssp s) (.ident isp i)] ::
@@ -1365,6 +1391,7 @@ def translateStmts (ctx : Ctx) (env : Env) (tail : Tail) : Nat → List Stmt →
         reject sp "the element of a range loop needs its own name"
       unless Eval.countedBodySafe (x :: Eval.Expr.idents e) (.block bsp ss) do
         reject sp "a range body must not change its element or what the range expression reads, or contain another loop"
+      if writesFields ss then reject sp "field assignments in a range loop use the other translation"
       let (c, te) ← translateExpr ctx env exprFuel e
       let .slice t := te | reject sp "the subset ranges only over a slice"
       if isUpTo c then reject sp "the range expression must be a slice"
@@ -1383,6 +1410,7 @@ def translateStmts (ctx : Ctx) (env : Env) (tail : Tail) : Nat → List Stmt →
       if i == "_" || i == s then reject sp "the index of a range loop needs its own name"
       unless Eval.countedBodySafe [i, s] (.block bsp ss) do
         reject sp "a range body must not change its index or the slice, or contain another loop"
+      if writesFields ss then reject sp "field assignments in a range loop use the other translation"
       let some l := env.lookup s | reject sp "the subset ranges only over a local slice"
       let .slice _ := l.type | reject sp "the subset ranges only over a local slice"
       let inner ← declare env sp i .int

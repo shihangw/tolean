@@ -92,6 +92,16 @@ private def sameStmt : (a b : Stmt) → Check (a = b)
     let ⟨hb⟩ ← sameStmt body body'
     let ⟨he⟩ ← sameOptional els els'
     return ⟨by rw [h, hi, hc, hb, he]⟩
+  | .forStmt s i (some c) p b, .forStmt t j (some d) q a => do
+    let ⟨h⟩ ← test (s = t)
+    let ⟨hi⟩ ← sameOptional i j
+    let ⟨hc⟩ ← sameExpr c d
+    let ⟨hp⟩ ← sameOptional p q
+    let ⟨hb⟩ ← sameStmt b a
+    return ⟨by rw [h, hi, hc, hp, hb]⟩
+  | .brk s, .brk t | .cont s, .cont t => do
+    let ⟨h⟩ ← test (s = t)
+    return ⟨by rw [h]⟩
   | .assign s op l r, .assign t op' l' r' => do
     let ⟨h⟩ ← test (s = t ∧ op = op')
     let ⟨hl⟩ ← sameExprs l l'
@@ -536,32 +546,92 @@ private def initializer (p : Program) (q : Eval.Program) (d : Shape) (b : Mode) 
     let ⟨he⟩ ← sameStmt o st
     return ⟨Δ, hi, .some (by subst o; exact ho)⟩
 
+private def below (d : Shape) (b : Mode) (Γ : Ctx) (stop : Expr) :
+    Check (∃ k, Basic (active d b) (Γ.flatten.lookup ·) stop k ∧ opKind .lt .int k = some .bool) := do
+  let ⟨k, h⟩ ← expression d b (Γ.flatten.lookup ·) stop
+  match hk : opKind .lt .int k with
+  | some .bool => return ⟨⟨k, h, hk⟩⟩
+  | _ => none
+
+-- A short declaration gives the counter type int, including for a constant start.
+private def counter (p : Program) (q : Eval.Program) (d : Shape) (b : Mode) (Γ : Ctx)
+    (s t : Span) (x : String) (start : Expr) :
+    Check (CodeFor p q d b ([] :: Γ) (.stmt (.assign s ":=" [.ident t x] [start]))
+      (.stmt (.assign s ":=" [.ident t x] [start])) ([(x, .int)] :: Γ)) := do
+  let ⟨hx⟩ ← test (x ≠ "_" ∧ x ≠ "")
+  let ⟨k, he⟩ ← expression d b (([] :: Γ).flatten.lookup ·) start
+  match k with
+  | .int | .const => return ⟨.define hx.1 ⟨hx.2, rfl⟩ rfl he.uses rfl⟩
+  | _ => none
+
+private def noState (q : Eval.Program) (x : String) : Check (Proof.Unused.NoState q x) := do
+  let ⟨h⟩ ← test (x ∉ q.vars.map (·.1))
+  return ⟨by intro f; unfold Eval.stateNames; split <;> simp [h]⟩
+
 mutual
 
-private def branch (p : Program) (q : Eval.Program) (d : Shape) (b : Mode) (Γ : Ctx) :
+private def branch (p : Program) (q : Eval.Program) (d : Shape) (b : Mode) (inside : Bool) (Γ : Ctx) :
     (s : Stmt) → Option {r : Stmt × Ctx // CodeFor p q d b Γ (.stmt r.1) (.stmt s) r.2}
   | .block s ss => do
-    let ⟨(os, _), h⟩ ← code p q d b ([] :: Γ) ss
+    let ⟨(os, _), h⟩ ← code p q d b inside ([] :: Γ) ss
     return ⟨(.block s os, Γ), .block h⟩
   | .ifStmt s i c body els => do
     let ⟨Δ, hi, hinit⟩ ← initializer p q d b ([] :: Γ) i
     let ⟨.bool, hc⟩ ← expression d b (Δ.flatten.lookup ·) c | none
-    let ⟨(body', _), hb⟩ ← branch p q d b Δ body
-    let ⟨(els', _), he⟩ ← optionalBranch p q d b Δ els
+    let ⟨(body', _), hb⟩ ← branch p q d b inside Δ body
+    let ⟨(els', _), he⟩ ← optionalBranch p q d b inside Δ els
     return ⟨(.ifStmt s i c body' els', Γ), .ite hi hinit hc.uses hb he⟩
+  | .forStmt s (some (.assign si ":=" [.ident ti x] [start]))
+      (some (.binary sc "<" (.ident tc y) stop)) (some (.incDec sp "++" (.ident tp z))) (.block sb ss) => do
+    let ⟨hn⟩ ← test (x = y ∧ x = z)
+    let ⟨hi⟩ ← counter p q d b Γ si ti x start
+    let ⟨ht⟩ ← below d b ([(x, .int)] :: Γ) stop
+    match ha : Eval.boundReads start, hb : Eval.boundReads stop with
+    | some _, some reads =>
+      let ⟨hr⟩ ← test (x ∉ reads ∧ Eval.lenBuiltin q reads = true)
+      let ⟨(os, _), hc⟩ ← code p q d b true ([] :: [(x, .int)] :: Γ) ss
+      let ⟨hs⟩ ← test (Eval.countedBodySafe (x :: reads) (.block sb os) = true)
+      let init := Stmt.assign si ":=" [.ident ti x] [start]
+      let cond := Expr.binary sc "<" (.ident tc y) stop
+      let post := Stmt.incDec sp "++" (.ident tp z)
+      return ⟨(.forStmt s (some init) (some cond) (some post) (.block sb os), Γ), by
+        obtain ⟨rfl, rfl⟩ := hn
+        obtain ⟨k, he, hk⟩ := ht
+        exact .count (start := start) (reads := reads)
+          (by simp [init, post, Eval.countedHead, ha, hb, hr.1]) hs hr.2 hi he hk
+          (.incDec (.inl rfl) (by simp) (.inr rfl)) (.block hc)⟩
+    | _, _ => none
+  | .forStmt s none (some (.binary sc "<" (.ident sx x) stop)) none (.block sb ss) => do
+    let cond := Expr.binary sc "<" (.ident sx x) stop
+    let index := Eval.whileIndex x
+    let ⟨ht⟩ ← below d b Γ stop
+    let ⟨hn⟩ ← noState q index
+    match hx : Γ.flatten.lookup x, hb : Eval.boundReads stop with
+    | some .int, some reads =>
+      let ⟨(os, _), hc⟩ ← code p q d b true ([] :: [] :: Γ) ss
+      let ⟨hw⟩ ← test ((Eval.whileForm s none (some cond) none sb os).isSome = true)
+      let ⟨hr⟩ ← test (index ∉ reads ∧ Eval.lenBuiltin q reads = true ∧ index ∉ Eval.stmtsIdents os)
+      let ⟨hs⟩ ← test (Eval.countedBodySafe (index :: reads)
+        (.block sb (.assign s "=" [.ident sx x] [.ident sx index] :: os)) = true)
+      return ⟨(.forStmt s none (some cond) none (.block sb os), Γ), by
+        obtain ⟨k, he, hk⟩ := ht
+        exact .while hw hb hr.1 hs hr.2.1 hn hr.2.2 hx he hk (.block hc)⟩
+    | _, _ => none
+  | .brk s => if inside then some ⟨(.brk s, Γ), .brk⟩ else none
+  | .cont s => if inside then some ⟨(.cont s, Γ), .cont⟩ else none
   | .ret s es => do
     let ⟨vs, h⟩ ← atEnd p q d Γ s b es
     return ⟨(.ret s vs, Γ), h⟩
   | st => one p q d b Γ st
 
-private def optionalBranch (p : Program) (q : Eval.Program) (d : Shape) (b : Mode) (Γ : Ctx) :
+private def optionalBranch (p : Program) (q : Eval.Program) (d : Shape) (b : Mode) (inside : Bool) (Γ : Ctx) :
     (s : Option Stmt) → Option {r : Option Stmt × Ctx // CodeFor p q d b Γ (.opt r.1) (.opt s) r.2}
   | none => some ⟨(none, Γ), .none⟩
   | some st => do
-    let ⟨(o, Δ), h⟩ ← branch p q d b Γ st
+    let ⟨(o, Δ), h⟩ ← branch p q d b inside Γ st
     return ⟨(some o, Δ), .some h⟩
 
-private def code (p : Program) (q : Eval.Program) (d : Shape) (b : Mode) :
+private def code (p : Program) (q : Eval.Program) (d : Shape) (b : Mode) (inside : Bool) :
     (Γ : Ctx) → (ss : List Stmt) → Option {r : List Stmt × Ctx //
       CodeFor p q d b Γ (.list r.1) (.list ss) r.2}
   | Γ, [] => some ⟨([], Γ), .nil⟩
@@ -569,7 +639,7 @@ private def code (p : Program) (q : Eval.Program) (d : Shape) (b : Mode) :
       [.call sc (.selector t (.ident u x) g) es false] :: ss => do
     if g ∈ d.reads then
       let ⟨o, ho⟩ ← updateField p q d b Γ s sl sx y f "=" (.call sc (.selector t (.ident u x) g) es false)
-      let ⟨(os, Δ), h⟩ ← code p q d b Γ ss
+      let ⟨(os, Δ), h⟩ ← code p q d b inside Γ ss
       return ⟨(o :: os, Δ), .cons ho h⟩
     let ⟨target, hf⟩ ← field d f
     let ⟨ht⟩ ← takes target (d.result g)
@@ -584,7 +654,7 @@ private def code (p : Program) (q : Eval.Program) (d : Shape) (b : Mode) :
     have hh : (active d b).Hides [x] [r] [z] := by
       rcases hr with ⟨_, _, hz, hzr, hzx, hrx⟩
       simp [Sigs.Hides, active, Ne.symm hz, hzr, hzx, hrx]
-    let ⟨(os, Δ), h⟩ ← code p q d b (Γ.hide [r,z]) ss
+    let ⟨(os, Δ), h⟩ ← code p q d b inside (Γ.hide [r,z]) ss
     let call := Expr.call sc (.selector t (.ident u x) g) es false
     return ⟨(.assign s ":=" [.ident s r, .ident s z] [call] ::
       .assign s "=" [.ident s x] [.ident s z] ::
@@ -592,8 +662,8 @@ private def code (p : Program) (q : Eval.Program) (d : Shape) (b : Mode) :
       .fieldCall (s := s) (T := d.name) (fs := d.fs) (.inl ⟨a, hp, hw⟩) hn hf ht
         hr.1 rfl hr.2.1 hh hc h⟩
   | Γ, s :: ss => do
-    let ⟨(o, Γ'), ho⟩ ← branch p q d b Γ s
-    let ⟨(os, Δ), h⟩ ← code p q d b Γ' ss
+    let ⟨(o, Γ'), ho⟩ ← branch p q d b inside Γ s
+    let ⟨(os, Δ), h⟩ ← code p q d b inside Γ' ss
     return ⟨(o :: os, Δ), .cons ho h⟩
 
 end
@@ -718,7 +788,7 @@ private def update (p : Program) (q : Eval.Program) (d : Shape) (g : String) :
   let ⟨fn, h₁, h₂, h₃, hm, hv⟩ ← methodInfo p q d g
   let ⟨(r, te), hp, ht, hx, hy, hps⟩ ← receiver p d g fn.params
   let ⟨hr⟩ ← empty fn.results
-  let ⟨(os, Δ), hc⟩ ← code p q d (.update r)
+  let ⟨(os, Δ), hc⟩ ← code p q d (.update r) false
     (paramCtx [[(r, .point d.name d.fs .lent)], []] fn.params.tail (d.params g)) fn.body
   match finalReturn fn.body with
   | some ⟨he⟩ =>
@@ -744,7 +814,7 @@ private def change (p : Program) (q : Eval.Program) (d : Shape) (g : String) :
   let ⟨(r, te), hp, ht, hx, hy, hps⟩ ← receiver p d g fn.params
   let ⟨hr, hresult⟩ ← scalarResult p (d.result g) fn.results
   guard (returnsList fn.body)
-  let ⟨(os, Δ), hc⟩ ← code p q d (.change r (d.result g))
+  let ⟨(os, Δ), hc⟩ ← code p q d (.change r (d.result g)) false
     (paramCtx [[(r, .point d.name d.fs .lent)], []] fn.params.tail (d.params g)) fn.body
   let ⟨ho⟩ ← output q (Eval.methodName d.name g) (fn.params.map (·.1)) os
   return ⟨by
@@ -760,7 +830,7 @@ private def read (p : Program) (q : Eval.Program) (d : Shape) (g : String) :
   let ⟨(r, te), hp, ht, hx, hy, hps⟩ ← receiver p d g fn.params
   let ⟨hr, hresult⟩ ← scalarResult p (d.result g) fn.results
   guard (returnsList fn.body)
-  let ⟨(os, Δ), hc⟩ ← code p q d (.plain (d.result g))
+  let ⟨(os, Δ), hc⟩ ← code p q d (.plain (d.result g)) false
     (paramCtx [[(r, .point d.name d.fs .read)], []] fn.params.tail (d.params g)) fn.body
   let ⟨ho⟩ ← output q (Eval.methodName d.name g) (fn.params.map (·.1)) os
   return ⟨by
@@ -774,7 +844,7 @@ private def observe (p : Program) (q : Eval.Program) (d : Shape) (g : String) :
   let ⟨fn, h₁, h₂, h₃, hm, hv⟩ ← methodInfo p q d g
   let ⟨(r, te), hp, ht, hx, hy, hps⟩ ← receiver p d g fn.params
   let ⟨hr⟩ ← empty fn.results
-  let ⟨(os, Δ), hc⟩ ← code p q d .observe
+  let ⟨(os, Δ), hc⟩ ← code p q d .observe false
     (paramCtx [[(r, .point d.name d.fs .read)], []] fn.params.tail (d.params g)) fn.body
   let ⟨ho⟩ ← output q (Eval.methodName d.name g) (fn.params.map (·.1)) os
   return ⟨by
@@ -808,7 +878,7 @@ private def maker (p : Program) (q : Eval.Program) (d : Shape) (g : String) :
   let ⟨fn, hb, hs, hg, hf, hv⟩ ← functionInfo p q g
   let ⟨hp⟩ ← parameters p fn.params (d.params g)
   let ⟨hr⟩ ← makerResult p d fn.results
-  let ⟨(os, Δ), hc⟩ ← code p q d .maker (paramCtx [[], []] fn.params (d.params g)) fn.body
+  let ⟨(os, Δ), hc⟩ ← code p q d .maker false (paramCtx [[], []] fn.params (d.params g)) fn.body
   let ⟨ho⟩ ← output q g (fn.params.map (·.1)) os
   return ⟨by
     obtain ⟨sp, ho⟩ := ho
@@ -825,7 +895,7 @@ private def root (p : Program) (q : Eval.Program) (d : Shape) (g : String) :
   let ⟨hp⟩ ← parameters p fn.params (d.params g)
   let ⟨ht⟩ ← absent (typeOf p (.ident default g))
   let ⟨hr, hresult⟩ ← scalarResult p (d.result g) fn.results
-  let ⟨(os, Δ), hc⟩ ← code p q d (.plain (d.result g)) (paramCtx [[], []] fn.params (d.params g)) fn.body
+  let ⟨(os, Δ), hc⟩ ← code p q d (.plain (d.result g)) false (paramCtx [[], []] fn.params (d.params g)) fn.body
   let ⟨ho⟩ ← output q g (fn.params.map (·.1)) os
   return ⟨by
     obtain ⟨sp, ho⟩ := ho

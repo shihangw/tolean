@@ -2706,7 +2706,7 @@ theorem stmts_sound_aux {ctx : Ctx} (hp : ctx.program = p.toProgram) (hc : Calls
             simp only [hx, Bool.false_eq_true, ↓reduceIte] at h
             tm_simp at h
             simp only [Bool.not_eq_true] at hx
-            obtain ⟨safe, h⟩ := h
+            obtain ⟨safe, -, h⟩ := h
             cases hls : env.lookup s with
             | none => simp [hls, reject, throw, throwThe, MonadExceptOf.throw] at h
             | some l =>
@@ -2742,7 +2742,7 @@ theorem stmts_sound_aux {ctx : Ctx} (hp : ctx.program = p.toProgram) (hc : Calls
             simp only [hx, Bool.false_eq_true, ↓reduceIte] at h
             tm_simp at h
             simp only [Bool.not_eq_true] at hx
-            obtain ⟨safe, h⟩ := h
+            obtain ⟨safe, -, h⟩ := h
             cases hls : env.lookup s with
             | none => simp [hls, reject, throw, throwThe, MonadExceptOf.throw] at h
             | some l =>
@@ -2784,7 +2784,7 @@ theorem stmts_sound_aux {ctx : Ctx} (hp : ctx.program = p.toProgram) (hc : Calls
             try simp only [hx', ↓reduceIte] at h
             tm_simp at h
             try simp only [Bool.not_eq_true] at hx
-            obtain ⟨-, safe, ⟨c, te⟩, hce, h⟩ := h
+            obtain ⟨-, safe, -, ⟨c, te⟩, hce, h⟩ := h
             cases te with
             | slice t =>
               simp only at h
@@ -2826,7 +2826,7 @@ theorem stmts_sound_aux {ctx : Ctx} (hp : ctx.program = p.toProgram) (hc : Calls
             simp only [hx, Bool.false_eq_true, ↓reduceIte] at h
             tm_simp at h
             simp only [Bool.not_eq_true] at hx
-            obtain ⟨safe, h⟩ := h
+            obtain ⟨safe, -, h⟩ := h
             cases hls : env.lookup s with
             | none => simp [hls, reject, throw, throwThe, MonadExceptOf.throw] at h
             | some l =>
