@@ -1983,6 +1983,11 @@ def transSort? (depth : Nat) (e : Expr) : TM (Option (List String)) := do
     | _ => return ← refuse
   return some [indent depth s!"{l.lean} := _root_.tolean.Go.sortStable (fun a b => {less}) {l.lean}"]
 
+/-- The type of a local whose value is a new error. Lean needs it to resolve the
+dotted name in the value. -/
+def errorNote (value : String) : TM String := do
+  return if value.startsWith "(some (.sentinel" then s!" : {← leanType .error}" else ""
+
 def bindMut (name : String) : TM String := do
   return if (← get).mutNames.contains name then "let mut " else "let "
 
@@ -2046,7 +2051,7 @@ def assignValues (depth : Nat) (s : Span) (op : String) (lhs : List Expr)
   for (l, (v, t)) in lhs.zip vals do
     match l with
     -- The value can still panic.
-    | .ident _ "_" => lines := lines ++ [indent depth s!"let _ := {v}"]
+    | .ident _ "_" => lines := lines ++ [indent depth s!"let _{← errorNote v} := {v}"]
     | .ident _ n =>
       let existing ← if op == ":=" then inCurrentScope n else lookupLocal n
       match existing with
@@ -2055,10 +2060,7 @@ def assignValues (depth : Nat) (s : Span) (op : String) (lhs : List Expr)
         if op == "=" then fail s s!"unknown name '{n}'"
         let ty := if t == .nil then .error else t
         let loc ← declare n ty
-        let bind ← bindMut n
-        -- Lean reads the type of an error that is assigned again too late.
-        let note := if bind == "let mut " && ty == .error && !v.startsWith "(none" then " : Go.error" else ""
-        lines := lines ++ [indent depth s!"{bind}{loc.lean}{note} := {v}"]
+        lines := lines ++ [indent depth s!"{← bindMut n}{loc.lean}{← errorNote v} := {v}"]
     | other => fail other.span "only locals can be assigned"
   return lines
 
@@ -2408,9 +2410,7 @@ partial def transAssign (depth : Nat) (s : Span) (op : String) (lhs rhs : List E
             (rhs.flatMap exprIdents).contains n
         | _ => return false) then
       let temps ← vals.mapM fun _ => freshName "value"
-      let lines := (temps.zip vals).map fun (x, v, t) =>
-        let note := if t == .error && !v.startsWith "(none" then " : Go.error" else ""
-        indent depth s!"let {x}{note} := {v}"
+      let lines ← (temps.zip vals).mapM fun (x, v, _) => return indent depth s!"let {x}{← errorNote v} := {v}"
       return lines ++ (← assignValues depth s op lhs (temps.zip (vals.map (·.2))))
     let lines ← assignValues depth s op lhs vals
     if let (":=", [.ident _ n], [e]) := (op, lhs, rhs) then
