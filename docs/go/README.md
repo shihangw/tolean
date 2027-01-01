@@ -714,8 +714,14 @@ The pointer check also accepts a fresh local such as `xs := []int{a, b}`.
 It can read `xs[i]` and write `xs[i] = v`. An index outside the slice
 causes the same panic in the source and the translation. The function
 cannot copy the slice or pass it to another function. It can pass an
-element. The check excludes `len`, `append`, `make` and maps. An independent
-function can still get its usual value theorem for `append`.
+element.
+
+The check covers the whole package. If any function uses `len`, `append`,
+`make` or a map, no pointer code in the package gets a certificate, even when
+that function is not a root. Functions without pointers keep their usual
+theorems. A function that passes the check can also miss its value theorem.
+For example, two indexed writes followed by a read get none
+([#406](https://github.com/shihangw/tolean/issues/406)).
 
 Two loop forms can read and update fields or call methods:
 `for i := a; i < b; i++` and `for i < b { …; i++ }`. The body must leave
