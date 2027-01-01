@@ -51,25 +51,70 @@ the store interpreter can match each result or panic of the value interpreter.
 The theorem does not promise that the value interpreter produces an outcome.
 
 A method that changes its receiver returns the new struct (`BasicLender`).
-A method that only reads its receiver must have at least one result
-(`BasicReader`). Neither may write package variables. A constructor returns
-a struct that corresponds to a fresh address (`BasicMaker`). The statement
-proof covers `y.f = x.m()` even when `x` and `y` name the same variable:
-the caller takes back the changed struct before it sets the field.
+If the method has no results, the pass adds a return of the receiver at the
+end. If the source already ends in `return`, the pass changes that statement
+instead. A reader (`BasicReader`) takes the struct by value. When a reader has
+no results, `applyReader` observes normal exit from its body as the empty
+tuple. This observation does not make a resultless call an expression.
+A constructor returns a struct that corresponds to a fresh address
+(`BasicMaker`).
 
-The pass also handles cases outside these relations. For example, it can
-assign a new pointer to an existing local with `p = &T{}`. The proof covers
-`p := &T{}`, not that reassignment. For a method without results,
-`BasicLender` expects a final return of the receiver after the related body.
-If the source ends in an explicit `return`, the pass rewrites that statement
-instead of appending another return. So the theorem does not cover such a
-method, for example `func (a *Acct) Bump() { a.ops++; return }`.
+## What the checker proves
 
-No theorem yet shows that `Pointers.lower` produces a related program.
-The certificate generator therefore uses the original declarations and
-gives no certificate for pointer code. The next step is to check that
-relation before issuing certificates. Local maps and slices with a capacity
-come later.
+`PointerPass.check` in `tolean/Go/Proof/PointerPass.lean` inspects the whole
+package. It infers signatures and builds a proof for each source body. It
+checks the corresponding body against the one that `Eval.program` gets from
+`Pointers.lower decls`. If the check succeeds, `lower_agrees` gives
+`CallsAgree` for that pair at every fuel. For a checked entry function,
+`run_lower_agrees` also covers package startup. The certificate command does
+not yet run this check, so pointer code still gets no certificate.
+
+The checker accepts a narrower language than the pass. It needs one struct
+with distinct, nonblank fields of type `int`, `bool` or `string`.
+Functions, constructors and methods may take `int`, `bool` and `string`
+arguments. The check matches each argument to the declared parameter in
+order. It rejects pointer parameters and variadic calls. A method must
+have a named pointer receiver. An entry function returns one scalar of
+these types. A method can return one scalar or nothing. A constructor
+returns one unnamed pointer.
+
+Scalar expressions can call functions and readers. They include `+`, `-`,
+`*`, `/`, `%`, unary `-`, comparisons and short-circuit Boolean operators. The checker also accepts
+string concatenation and byte indexing. A byte can be compared with a byte
+or an in-range constant, or converted to `int`. The proof excludes binary
+operations on two untyped integers. Go evaluates them at arbitrary precision.
+It also excludes `len` on strings because the value interpreter would need a
+length limit that the pass does not supply. The check also fails on bitwise
+operators, shifts and unary `+`.
+
+A local can start with `p := &T{}` or a call to a constructor. A constructor
+can return either of these expressions or its own fresh local. The checker
+handles field reads and writes through a pointer, including increments and
+compound assignments. It accepts calls to changing methods without results
+as statements. For `y.f = x.m()`, the caller takes back the changed struct
+before it sets the field, even when `x` and `y` name the same variable.
+
+The check fails on some statements that Go allows. It rejects `var`
+declarations, assignments to several targets, `_ = p.n` and a compound
+assignment to a local, such as `x += 2`. You can write `x = x + 2` or `x++`
+instead. When a method changes its receiver and also returns a value, the
+check accepts the call only in an assignment to a field. It rejects
+`return p.Next()`, `x := p.Next()` and a statement that drops the result.
+
+The check fails on pointer copies and reassignment to an existing pointer.
+It rejects package variables, including methods that write them. It also
+rejects loops. It accepts `if`, `else if`, `else` and early returns. An
+initializer must be an assignment or an increment or decrement that the
+pass leaves unchanged. A reader without results must fall through:
+the value interpreter does not handle a bare `return`. Calls to these readers
+as statements are outside the check, even though it checks their bodies.
+
+Nested value structs need a different relation. In `RunEval.lean`, both
+`FieldTypes` and `HasFields` require `HoldsScalar` for each field. It is
+false for a struct. The proof would need recursive field types and values,
+a proof that copying preserves them and a zero value for each nested field.
+The value interpreter uses `basicZeroOf`, which only handles scalar types.
+The checker rejects nested structs rather than treating a struct as a scalar.
 
 ## Alternatives
 

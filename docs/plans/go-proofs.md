@@ -72,7 +72,8 @@ that the specification gives it. Each one is a bug under the first rule.
 
 "Proved" means that the proved path translates the construct and
 `translate_sound` covers it. "Unproved" includes code that only the string
-translation writes and code that needs the unproved pointer pass. A section that the audit did not probe says so.
+translation writes and pointer code that still lacks a certificate. A section
+that the audit did not probe says so.
 
 | Section | Proved | Unproved | Refused or missing |
 |---|---|---|---|
@@ -218,19 +219,10 @@ the checks that this model replaces.
 5. **The owner form.** One ownership inference replaces the checks for
    maps, pointers and slices. Certificates against the store cover it, and
    these constructs move to the proved path.
-   Methods with a pointer receiver and local pointers are on the proved path
-   now, but no theorem covers the pass that rewrites them yet. The proof that
-   the interpreter agrees with `Spec/Run.lean` covers a local `p := &T{…}`,
-   the fields of its struct, and calls of methods with a pointer receiver and
-   of functions that return a new pointer. It takes the source and the owner
-   form of each function as given (`BasicLender`, `BasicReader` and
-   `BasicMaker` in `Proof/RunCall.lean`). What is missing is a proof that the
-   pass writes such a pair. The theorem also leaves out methods that
-   change a package variable, methods without results that only read the
-   struct or that end in an explicit `return`, and `p = &T{…}` for a pointer
-   that exists already. The
-   [record on pointer receivers](../decisions/2026-12-31-go-pointer-receivers.md)
-   gives the order of the remaining work.
+   For the subset below, `PointerPass.lower_agrees` checks the actual output
+   of `Pointers.lower` against the hypotheses of `calls_agree`. The next step
+   is to use this check in the certificate command. See the
+   [record on pointer receivers](../decisions/2026-12-31-go-pointer-receivers.md).
 6. **The world and errors.** Calls on an interface parameter become proved
    state steps. Errors get an identity. The standard library is an
    allow-list whose entries cite their documentation.
@@ -256,10 +248,48 @@ list gives the same result, including the zero value for a missing key.
 `tolean/Go/Translate/Pointers.lean` gives each local pointer a struct of its
 own. A method that changes its receiver returns the new struct after its
 results. In `y.f = x.m()` the caller takes that struct back before it sets
-`y.f`, even when `y` is `x`. The agreement theorem assumes related programs
-and a 64-bit `int`. When the value interpreter gives a result or panics,
-the store interpreter can match it. This does not prove termination or
-that the pass supplies those programs. Pointer code gets no certificate.
+`y.f`, even when `y` is `x`. The kernel can check this order with
+`PointerPass.check` in `tolean/Go/Proof/PointerPass.lean`. If it succeeds,
+`run_lower_agrees` shows that the store interpreter can match each result
+or panic of the value interpreter for a checked entry function. The proof
+assumes 64-bit `int`. It does not prove termination. Pointer code still gets
+no certificate.
+
+The checker accepts one struct with distinct, nonblank fields. Fields and
+parameters can have type `int`, `bool` or `string`. Methods also
+take a named pointer receiver. The checker rejects variadic calls and pointer
+parameters. The entry theorem requires related argument values. An entry
+function returns one scalar of those types. A constructor returns a fresh
+pointer. A method can return one scalar or nothing. A changing method can end in an
+explicit `return`. A resultless reader must fall through. The proof checks
+that exit but not a call to such a reader as a statement.
+
+Scalar expressions include `+`, `-`, `*`, `/`, `%`, unary `-`, comparisons and
+Boolean operations.
+The checker also handles string concatenation and byte indexing. It leaves
+out operations on two untyped integers, `len` on strings, bitwise operators,
+shifts and unary `+`.
+
+The checker rejects `var` declarations, assignments to several targets,
+`_ = p.n` and a compound assignment to a local, such as `x += 2`. A method
+can change its receiver and return a value, but then the checker accepts the
+call only in an assignment to a field.
+
+Local pointers start with `p := &T{}` or a constructor call. The check
+rejects reassignment such as `p = &T{}` and pointer copies. Package variables
+and methods that write them stay outside. So do loops. The checker handles
+`if` and `else` with early returns. It rejects initializers that the pass
+rewrites.
+
+Nested structs fail the check. Before accepting them, replace the scalar
+field premise in `FieldTypes` and `HasFields` with a recursive relation and
+prove that both interpreters agree on copying and zero values. The checker
+can then track more than one struct.
+
+Loops also fail the check. The rules `BasicCode.count` and `BasicCode.while`
+can handle some integer loops. A checker still has to verify the bounds,
+the writes in the body and the output of the pass. The range rules need
+slices, which the pointer checker does not track.
 
 ## Local slices
 
@@ -340,7 +370,7 @@ followed gc.
 |---|---|---|
 | A method on a value receiver of a struct type, and calls `x.M(…)` | The function `T.M` that takes the receiver first, proved through the function proof; see the [decision record](../decisions/2026-11-30-go-methods.md) | Methods on other types, a method name that several types declare, calls of methods that can panic, method values |
 | Later: certificates for chained indexes, an index at a value that another index or a call gives | Both admission layers now use compositional link lemmas ([decision](../decisions/2026-12-04-go-compositional-links.md)). All 322 emitted certificates in the 1,254-shape enumerator compile. No known proof failures are tolerated. Admission still refuses chained indexes such as `g[g[i]]`, an index at a call result or a local assigned by a branch, a loop or a second write. The existing depth caps remain until a separate admission change tests their wider fragment | The corpus package `index3` lists the functions that remain refused in its `uncovered` file. `deepIndex` and `branchIndex` keep their explicit reasons |
-| Later: certificates for pointer receivers | The pass removes pointers before translation. No theorem shows that its output meets the hypotheses of `calls_agree` | No pointer certificate |
+| Later: certificates for pointer receivers | The pass removes pointers before translation. `PointerPass.check` verifies the hypotheses of `calls_agree` for the subset above | No pointer certificate |
 | A call of a method on an interface parameter, such as a store | A step in `StateM State`, as today, built from the shared piece for external calls | Interfaces that the package implements itself |
 | Code that only feeds observability, such as tracing | Nothing: the translator erases it, as today, and a proof shows that the erased statements change no other value | |
 | Later: removing the string translator (`Translate.lean`) | The last step. The proved path must write every function that the string translator writes now, so that nothing falls back to it. The corpus package `ledger` needs the calls of methods on an interface parameter as `StateM` steps, errors from `fmt.Errorf` with arguments and `(T, error)` results as `Option GoError`, a `return` inside a loop, and the proof that erased statements change no other value. Every other Later row of these tables must be done too | The string translator writes what the proved path refuses, as the corpus package `stringpath` shows, until then |
