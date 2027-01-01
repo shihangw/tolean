@@ -46,3 +46,25 @@ private def nested : String := output
 #guard writes nested "match (← _root_.K.sum.loop2 x 0 sum n) with"
 #guard writes nested "match (← _root_.K.sum.loop1 sum 0 sum n) with"
 #guard writes nested "    sum.loop1 sum (i + 1) «rest» n"
+
+/-! `Eval.lastPart` and `Eval.importName` give the last part of an import path.
+A certificate reduces them in the kernel, which cannot reduce `String.splitOn`.
+They give what `splitOn` gives. -/
+
+private def lastBySplit (path : String) : String := (path.splitOn "/").getLast?.getD path
+
+/-- Every string of `n` of the characters `a`, `b`, `/` and `"`. -/
+private def strings : Nat → List String
+  | 0 => [""]
+  | n + 1 => (strings n).flatMap fun s => ['a', 'b', '/', '"'].map s.push
+
+#guard (List.range 7).all fun n => (strings n).all fun s =>
+  Eval.lastPart s == lastBySplit s &&
+    Eval.importName s == String.ofList ((lastBySplit s).toList.filter (· != '"'))
+
+example : Eval.importName "\"fmt\"" = "fmt" := by decide +kernel
+example : Eval.importName "\"math/bits\"" = "bits" := by decide +kernel
+example : Eval.importName "\"example.com/a/errors\"" = "errors" := by decide +kernel
+example : Eval.importName "\"errors/\"" = "" := by decide +kernel
+example : Eval.lastPart "errors/" = "" := by decide +kernel
+example : Eval.lastPart "" = "" := by decide +kernel
