@@ -118,7 +118,8 @@ def BasicWriter (p : Program) (q : Eval.Program) (S : Sigs) (g : String) (ks rs 
 /-- `g` is a method of `T` that changes the struct that its receiver, the pointer `r`, points
 to, itself or through a call. The fields of the struct have the kinds `fs`. The function in
 the owner form takes the struct, and it returns the struct after its results, also at the end
-of a body without a `return`. -/
+of a body without a `return`. A method without results whose body ends in an explicit `return`
+is left out: the pass puts the struct in that `return` and adds no statement at the end. -/
 def BasicLender (p : Program) (q : Eval.Program) (S : Sigs) (T g : String) (fs : List (String × Kind))
     (ks rs : List Kind) : Prop :=
   q.methods.lookup g = some (Eval.methodName T g) ∧ q.writers.contains (Eval.methodName T g) = false ∧

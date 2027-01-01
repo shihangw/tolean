@@ -62,7 +62,8 @@ assign a new pointer to an existing local with `p = &T{}`. The proof covers
 `p := &T{}`, not that reassignment. For a method without results,
 `BasicLender` expects a final return of the receiver after the related body.
 If the source ends in an explicit `return`, the pass rewrites that statement
-instead of appending another return.
+instead of appending another return. So the theorem does not cover such a
+method, for example `func (a *Acct) Bump() { a.ops++; return }`.
 
 No theorem yet shows that `Pointers.lower` produces a related program.
 The certificate generator therefore uses the original declarations and

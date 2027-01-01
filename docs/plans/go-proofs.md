@@ -225,8 +225,10 @@ the checks that this model replaces.
    of functions that return a new pointer. It takes the source and the owner
    form of each function as given (`BasicLender`, `BasicReader` and
    `BasicMaker` in `Proof/RunCall.lean`). What is missing is a proof that the
-   pass writes such a pair. The theorem excludes methods that also change a
-   package variable. The
+   pass writes such a pair. The theorem also leaves out methods that
+   change a package variable, methods without results that only read the
+   struct or that end in an explicit `return`, and `p = &T{…}` for a pointer
+   that exists already. The
    [record on pointer receivers](../decisions/2026-12-31-go-pointer-receivers.md)
    gives the order of the remaining work.
 6. **The world and errors.** Calls on an interface parameter become proved
