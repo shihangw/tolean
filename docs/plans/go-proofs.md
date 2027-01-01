@@ -288,7 +288,7 @@ call only in an assignment to a field.
 
 Local pointers start with `p := &T{}` or a constructor call. The check
 rejects reassignment such as `p = &T{}` and pointer copies. Package variables
-and methods that write them stay outside. So do loops. The checker handles
+and methods that write them stay outside. The checker handles
 `if` and `else` with early returns. It rejects initializers that the pass
 rewrites.
 
@@ -297,10 +297,29 @@ field premise in `FieldTypes` and `HasFields` with a recursive relation and
 prove that both interpreters agree on copying and zero values. The checker
 can then track more than one struct.
 
-Loops also fail the check. The rules `BasicCode.count` and `BasicCode.while`
-can handle some integer loops. A checker still has to verify the bounds,
-the writes in the body and the output of the pass. The range rules need
-slices, which the pointer checker does not track.
+The checker uses `BasicCode.count` for `for i := a; i < b; i++` and
+`BasicCode.while` for `for i < b { …; i++ }`. Bounds can use integer
+variables and literals with the supported forms of `+`, `-` and `*`.
+The upper bound must not read the counter. The body may not change or
+shadow the counter or a name that the upper bound reads, apart from the
+final increment in the second form. The checker tests these conditions on
+the owner body, including the assignments that method calls produce.
+A field assignment changes the whole struct for this test.
+
+Both forms admit field updates, method calls and `break`. A counted loop
+also admits `continue`. The checker rejects a `continue` that could skip
+the increment in a condition loop. It excludes nested loops, other loop
+conditions and `range`, whose rules need slices. The check relates a
+`return` from either loop, but the value certificate does not yet cover a
+loop that can return. It also needs a local that the loop changes and a
+proof for each callee. The command names every missing source theorem.
+
+The value interpreter traverses a finite list of counter values. Each
+iteration uses the same call fuel. A value certificate at fuel 64 therefore
+does not limit the trip count to 64. The store proof supplies some fuel
+for the source run, not a fixed bound. If the value interpreter has no
+outcome, the pass theorem alone gives no conclusion. No proof here covers
+an infinite loop.
 
 ## Local slices
 

@@ -832,6 +832,11 @@ structure LoopCalls where
   /-- For each function with a theorem and no loop, how deep its calls go:
   `0` for one that calls none. -/
   depth : List (String × Nat) := []
+  /-- A mixed package has two IR tables. A loop with calls must use the
+  same table as the link theorem that uses it. -/
+  program : String := "ir"
+  /-- When provided, the functions that run a loop, directly or through a call. -/
+  loopUsers : Option (List String) := none
   /-- The definitions that unfold a call: `ir` and the printed functions. -/
   defs : List String := []
   /-- The loop lemmas of the functions before this one. -/
@@ -974,7 +979,7 @@ def loopLemma (names : tolean.IR.Names) (fname lname : String) (params : List (S
     return s!"open tolean in\n" ++
       s!"/-- The loop over `{element}` in `{fname}` runs as the printed `{what}`. -/\n" ++
       (if withCalls then s!"theorem {lname} (fs : List (tolean.DeclRef × List String × tolean.Go.IR.Body))\n" ++
-          s!"    (hfs : fs = tolean.Go.IR.functions ir) (fuel : Nat) (hfuel : {fuelNeed} ≤ fuel)\n"
+          s!"    (hfs : fs = tolean.Go.IR.functions {calls.program}) (fuel : Nat) (hfuel : {fuelNeed} ≤ fuel)\n"
         else s!"theorem {lname} (fs : List (tolean.DeclRef × List String × tolean.Go.IR.Body)) (fuel : Nat)\n") ++
       s!"    (rest : tolean.Go.IR.Body) (info : tolean.IR.LoopInfo tolean.Go.IR.TyExt)\n" ++
       s!"    (ρ : tolean.Go.Eval.Env) (hI : {inv "ρ"})\n" ++
@@ -996,7 +1001,10 @@ def loopLemma (names : tolean.IR.Names) (fname lname : String) (params : List (S
       s!"  · intro ρ s x hI\n" ++
       s!"    {bindHyps}\n" ++ destruct ++
       -- A callee with a loop runs it through that loop's lemma.
-      (let calleeLoops := withCalls && !calls.loops.isEmpty
+      -- Unrelated loop lemmas unfold decoders that a step with only ordinary
+      -- calls does not need. With a condition loop this can make simp recurse.
+      (let calleeLoops := withCalls && !calls.loops.isEmpty &&
+         calls.loopUsers.all fun users => callRefs.any users.contains
        let extra := calls.encoders ++ (if !withCalls then [] else calls.defs) ++
          (if calleeLoops then calls.loops ++ loopSimps else [])
        let extra := extra.eraseDups
@@ -1263,6 +1271,8 @@ def certify (files : List (String × String)) (cfg : Translate.Config)
   let mut theorems : Array String := #[]
   -- The loop lemmas so far: a theorem uses those of its callees too.
   let mut loopNames : List String := []
+  let mut directLoops : List String := []
+  let mut loopUsers : List String := []
   -- How deep the calls of each covered function without a loop go.
   let mut depths : List (String × Nat) := []
   let names : tolean.IR.Names := { clashes := prog.names, namespacePrefix := s!"_root_.{transNs}." }
@@ -1289,15 +1299,26 @@ def certify (files : List (String × String)) (cfg : Translate.Config)
     -- What the proof may use: main's view for a function that main admits.
     let seen := if legacy then legacyCovered else covered
     let seenLoops := if legacy then legacyLoopNames else loopNames
+    let original := independent.contains name
     let calls : LoopCalls := {
+      loopUsers := if shape.isSome then some loopUsers else none
       depth := if legacy then legacyDepths else depths
       defs := "ir" :: encoders ++
         seen.map fun c => s!"_root_.{transNs}.{tolean.IR.identName c}"
       loops := seenLoops
       structs, ns := transNs, encoders, deep := !legacy }
     -- Each loop sees the types of the locals in its own scope.
-    let lemmas := (loopsTyped params body).zipIdx.mapM fun ((l, locals), i) =>
-      loopLemma names name (tolean.IR.identName s!"{name}_loop{i + 1}") params { calls with locals } l
+    let lemmas := (loopsTyped params body).zipIdx.mapM fun ((l, locals), i) => do
+      let lname := tolean.IR.identName s!"{name}_loop{i + 1}"
+      let lemmaText ← loopLemma names name lname params { calls with locals } l
+      if !original then return [lemmaText]
+      -- A pointer entry may call a direct function, so its loop also needs
+      -- the owner lemma above. The direct theorem uses only the original IR.
+      let directCalls := { calls with
+        locals, program := "originalIR", loops := directLoops,
+        defs := "originalIR" :: calls.defs.tail }
+      let directText ← loopLemma names name ("original." ++ lname) params directCalls l
+      return [lemmaText, directText]
     let lemmas ← match lemmas with
       | .ok ls => pure ls
       | .error reason =>
@@ -1305,7 +1326,10 @@ def certify (files : List (String × String)) (cfg : Translate.Config)
         continue
     let lemmaNames := ((loopsOf body).zipIdx.map fun (_, i) => tolean.IR.identName s!"{name}_loop{i + 1}")
     loopNames := loopNames ++ lemmaNames
-    theorems := theorems ++ lemmas.toArray
+    if original then directLoops := directLoops ++ lemmaNames.map ("original." ++ ·)
+    if !lemmas.isEmpty || body.refs.any (fun r => loopUsers.contains r.name) then
+      loopUsers := name :: loopUsers
+    theorems := theorems ++ lemmas.flatten.toArray
     covered := covered ++ [name]
     -- A struct literal is a reference too, but no call.
     let refDepths := (body.refs.filter fun r => (structs.lookup r.name).isNone).map fun r =>
@@ -1329,7 +1353,6 @@ def certify (files : List (String × String)) (cfg : Translate.Config)
     let result := (resultCode structs transNs ret call).getD ""
     let lname := tolean.IR.identName s!"{name}_link"
     let cname := tolean.IR.identName s!"{name}_cert"
-    let original := independent.contains name
     let owner := shape.isSome && !original
     let valueName := if owner then s!"owner.{cname}" else cname
     let tree := if owner then "lowered" else "decls"
@@ -1337,8 +1360,9 @@ def certify (files : List (String × String)) (cfg : Translate.Config)
     let translated := if original then "originalTranslated" else "translated"
     -- A function with loops, or one that calls one, rewrites each loop with
     -- its lemma.
-    let loopSet := if (seenLoops ++ lemmaNames).isEmpty || (lemmas.isEmpty && body.refs.isEmpty) then [] else
-      seenLoops ++ lemmaNames ++ loopSimps ++ decoders
+    let available := if original then directLoops else seenLoops ++ lemmaNames
+    let loopSet := if available.isEmpty || (lemmas.isEmpty && body.refs.isEmpty) then [] else
+      available ++ loopSimps ++ decoders
     let callees := ((seen ++ [name]).map fun c => s!"_root_.{transNs}.{tolean.IR.identName c}")
     theorems := theorems.push <|
       s!"theorem {lname} {binders} :\n" ++

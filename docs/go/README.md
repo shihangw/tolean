@@ -700,10 +700,24 @@ the certificate cannot check that `decls` is what the source says.
 For a package with pointers, `--certify` and `"certify": true` in `tolean.json`
 ask the kernel to check the pointer pass too. The package must have at
 least one pointer method or constructor. A local pointer alone does not
-qualify. The check covers one struct with `int`, `bool` or `string` fields. A local can start with `p := &T{}` or a
-constructor call. The code can use branches and early returns but not loops
-or pointer copies. The [plan](../plans/go-proofs.md#local-pointers) gives the
-full limits.
+qualify. The check covers one struct with `int`, `bool` or `string` fields.
+A local can start with `p := &T{}` or a constructor call. The code can
+use branches and early returns but cannot copy a pointer.
+
+Two loop forms can read and update fields or call methods:
+`for i := a; i < b; i++` and `for i < b { …; i++ }`. The body must leave
+the upper bound unchanged. Only the indicated increment can change `i`.
+Both forms allow `break`. Only the first allows `continue`, because in the
+second it would skip the increment. The pointer check excludes nested loops,
+`range` and other conditions. See the [plan](../plans/go-proofs.md#local-pointers).
+
+The pointer check can relate an early `return` in a loop, but the value
+certificate cannot cover that loop. The command reports the missing theorem.
+The check alone says nothing if the value interpreter gives no result.
+A certificate proves an outcome for a finite loop. Fuel 64 in the value
+certificate limits call depth, not the number of iterations. The store
+interpreter may need more fuel. No theorem promises an outcome for a loop
+that runs forever.
 
 For each covered entry `F` that needs the pass, `F_cert` relates the printed function
 to the store interpreter in `tolean.Go.Spec.Run` on the original declarations.

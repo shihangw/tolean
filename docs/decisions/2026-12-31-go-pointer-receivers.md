@@ -120,8 +120,8 @@ check accepts the call only in an assignment to a field. It rejects
 `return p.Next()`, `x := p.Next()` and a statement that drops the result.
 
 The check fails on pointer copies and reassignment to an existing pointer.
-It rejects package variables, including methods that write them. It also
-rejects loops. It accepts `if`, `else if`, `else` and early returns. An
+It rejects package variables, including methods that write them. It accepts
+`if`, `else if`, `else` and early returns. An
 initializer must be an assignment or an increment or decrement that the
 pass leaves unchanged. A reader without results must fall through:
 the value interpreter does not handle a bare `return`. Calls to these readers
@@ -133,6 +133,31 @@ false for a struct. The proof would need recursive field types and values,
 a proof that copying preserves them and a zero value for each nested field.
 The value interpreter uses `basicZeroOf`, which only handles scalar types.
 The checker rejects nested structs rather than treating a struct as a scalar.
+
+## Loops
+
+The checker compares the entire loop that the pass writes with the loop
+that the proof describes. It checks the bounds and the writes in the owner
+body. In particular, `p.f = e` replaces the value of `p`. The guard
+`countedBodySafe` therefore protects `p` just as it protects a variable in
+`p = e`. The proof in `Proof/Bound.lean` shows that the update preserves
+what the bound reads. The same guard sees the assignment that takes back
+the result of a changing method.
+
+A counted loop has the form `for i := a; i < b; i++`. The condition form
+`for i < b { …; i++ }` uses a fresh internal counter. The body may read
+or write fields and call methods. It cannot change the bound or the counter
+except for the final increment. Both forms allow `break`. A `continue` is
+safe only in the counted form, where it still runs the increment. Other
+conditions, nested loops and `range` stay outside the check.
+
+The pass proof handles an early `return` inside a loop. That does not by
+itself give a certificate. The value proof needs a loop that changes a
+local and has no such return. It must also cover the calls in the body.
+The value interpreter runs the body over a finite list. Its fuel limits
+calls, not iterations. The store theorem supplies enough fuel for a source
+run with the same result or panic. If the value interpreter has no outcome,
+the pass proof says nothing. It does not prove that an arbitrary loop ends.
 
 ## Alternatives
 
