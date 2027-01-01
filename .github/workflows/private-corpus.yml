@@ -36,7 +36,7 @@ jobs:
     steps:
       - env:
           # It can start workflows in shihangw/tolean-internal, and nothing else.
-          GH_TOKEN: ${{ secrets.TOLEAN_INTERNAL_TOKEN }}
+          GH_TOKEN: ${{ secrets.TOLEAN_INTERNAL_ACTION_TOKEN }}
           HEAD: ${{ github.event.workflow_run.head_sha }}
         run: |
           count=$(jq '.workflow_run.pull_requests | length' "$GITHUB_EVENT_PATH")
@@ -44,7 +44,8 @@ jobs:
             echo "::error::GitHub named no pull request for $HEAD, so start the run by hand"
             exit 1
           fi
-          jq -r '.workflow_run.pull_requests[] | select(.base.ref == "main") | .number' \
+          jq -r '.repository.id as $here | .workflow_run.pull_requests[]
+            | select(.base.ref == "main" and .base.repo.id == $here) | .number' \
             "$GITHUB_EVENT_PATH" > pulls
           while read -r pull; do
             gh workflow run check.yml --repo shihangw/tolean-internal --ref main \
