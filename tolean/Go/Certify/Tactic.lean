@@ -558,7 +558,26 @@ macro_rules
             repeat' (split <;> (try simp_all) <;> (try omega))); done)
         | (simp_all [tolean.Go.sliceAt, List.getD_eq_getElem?_getD,
             List.getElem?_map, Option.getD_map]; done)
-        | (go_bools <;> simp_all)))
+        | (go_bools <;> simp_all))
+    -- A short body that the tactics above cannot close, such as a branch
+    -- before a loop whose condition reads a slice (#625). It runs last, so a
+    -- body that they prove keeps its proof.
+    | go_join_short [tolean.Go.IR.runIn, tolean.Go.IR.functions,
+        tolean.Go.IR.Expr.eval, tolean.Go.IR.Expr.evalList, tolean.Go.IR.Expr.evalFields,
+        go_construct, bindState_nil, bindState_cons, tolean.IR.IntOp.apply,
+        tolean.IR.Order.apply, tolean.IR.Division.apply, tolean.Go.Eval.eqVal,
+        tolean.Go.Eval.eqFields_nil, tolean.Go.Eval.eqFields_cons, tolean.Go.Eval.eqBasic,
+        tolean.Go.Eval.fieldOf, tolean.Go.Eval.tupleVal,
+        tolean.Go.Eval.untuple, tolean.Go.Eval.bindings, tolean.Go.Eval.pushAll,
+        tolean.Go.after, encExcept_ite, encExcept_ok, encExcept_error, imp_le_iff,
+        linkSliceAt, List.getD_eq_getElem?_getD, List.getElem?_map,
+        Option.getD_map, getD_map_slice_map,
+        tolean.Go.sliceLen, tolean.Go.sliceFault, tolean.Go.sliceSet, List.map_set,
+        tolean.Go.sliceFrom, tolean.Go.sliceFromFault, ← List.map_drop,
+        List.lookup, pure, Except.pure, bind, throw, throwThe,
+        MonadExceptOf.throw, reduceWrap64, ite_bind_option, ← some_ite, ite_ret, ite_int, ite_boolVal, ite_strVal, ite_pairVal, ite_bind_except,
+        except_bind_ok, except_bind_error,
+        $defs,*])
 
 /-- The proof of a link theorem: unfold the evaluator of the IR on the IR
 and on the printed definitions named in `defs`, then split each branch. -/

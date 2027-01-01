@@ -690,6 +690,60 @@ func appended() []kase {
 	return out
 }
 
+// reads puts one to eight conditional reads in a row, with no loop (#625):
+// of a parameter, of a local literal beside an unused one, and of a field of
+// a slice of structs.
+func reads() []kase {
+	var out []kase
+	for _, src := range []string{"Param", "Lit", "Pt"} {
+		for count := 1; count <= 8; count++ {
+			var b strings.Builder
+			b.WriteString("package p\n")
+			params, read := "a []int, j, v int", "a[j]"
+			switch src {
+			case "Lit":
+				params = "j, v int"
+			case "Pt":
+				b.WriteString("type Point struct{ X, Y int }\n")
+				params, read = "a []Point, j, v int", "a[j].X"
+			}
+			fmt.Fprintf(&b, "func F(%s) int {\n", params)
+			if src == "Lit" {
+				b.WriteString("a := []int{v, 0, v + 1}\nb := []int{v, 1, v + 1}\n")
+			}
+			b.WriteString("s := 0\n")
+			for n := 0; n < count; n++ {
+				fmt.Fprintf(&b, "if v > %d {\ns += %s\n}\n", n, read)
+			}
+			b.WriteString("return s\n}\n")
+			out = append(out, kase{fmt.Sprintf("Reads%sB%d", src, count), b.String(), []string{"F"}})
+		}
+	}
+	return out
+}
+
+// branchReads puts a branch that reads by index before or after a loop or a
+// second branch that does (#625).
+func branchReads() []kase {
+	const branch = "if j > 0 {\ns = xs[j]\n} else {\ns = xs[0]\n}\n"
+	const loop = "for k := 0; k < 2; k++ {\nif xs[k] > 0 {\ns = s + 1\n}\n}\n"
+	shapes := []struct{ name, body string }{
+		{"Loop", branch + loop},
+		{"TwiceLoop", branch + branch + loop},
+		{"AfterLoop", loop + branch},
+		{"NoElseLoop", "if j > 0 {\ns = xs[j]\n}\n" + loop},
+		{"Range", branch + "for _, x := range xs {\nif x > 0 {\ns = s + xs[j]\n}\n}\n"},
+		{"Read", branch + "if xs[1] > 0 {\ns = s + xs[j]\n}\n"},
+		{"LoopElse", branch + "for k := 0; k < 2; k++ {\nif xs[k] > 0 {\ns = s + xs[j]\n} else {\ns = s - xs[k]\n}\n}\n"},
+	}
+	var out []kase
+	for _, shape := range shapes {
+		src := "package p\nfunc F(xs []int, j int) int {\ns := 0\n" + shape.body + "return s\n}\n"
+		out = append(out, kase{"BranchRead" + shape.name, src, []string{"F"}})
+	}
+	return out
+}
+
 // all lists every case: the grid of specs, then the fixed shapes.
 func all() []kase {
 	var out []kase
@@ -729,7 +783,8 @@ func all() []kase {
 		}
 	}
 	out = append(out, appended()...)
-	return append(append(append(append(append(append(append(out, mixed()...), branches()...), fixed...), comparisons()...), sequential()...), conditionLoops()...), scaling()...)
+	out = append(append(append(append(append(append(append(out, mixed()...), branches()...), fixed...), comparisons()...), sequential()...), conditionLoops()...), scaling()...)
+	return append(append(out, reads()...), branchReads()...)
 }
 
 type result struct {
@@ -744,7 +799,8 @@ func requiresRoot(name string) bool {
 			!strings.Contains(name, "L5R")
 	}
 	return strings.HasPrefix(name, "Compare") || strings.HasPrefix(name, "Sequential") ||
-strings.HasPrefix(name, "Conditions") || strings.HasPrefix(name, "Scale")
+strings.HasPrefix(name, "Conditions") || strings.HasPrefix(name, "Scale") ||
+		strings.HasPrefix(name, "Reads") || strings.HasPrefix(name, "BranchRead")
 }
 
 func main() {
