@@ -714,8 +714,20 @@ The pointer check also accepts a fresh local such as `xs := []int{a, b}`.
 It can read `xs[i]` and write `xs[i] = v`. An index outside the slice
 causes the same panic in the source and the translation. The function
 cannot copy the slice or pass it to another function. It can pass an
-element. The check excludes `len`, `append`, `make` and maps. An independent
-function can still get its usual value theorem for `append`.
+element and read `len(xs)`.
+
+The very next statement after the unkeyed literal may be
+`xs = append(xs, v, w)`. The checker adds the number of new elements to
+the number in the literal. It proves that the sum fits in a signed 64-bit
+integer. No bound on the values of the elements is needed for this step.
+The check excludes `make`, maps and any other append, including a loop
+that grows the same slice across iterations.
+
+The value certificate can also cover a read such as `xs[i]` after this
+append. The literal and the append must be the only two bindings of `xs`.
+Their elements can be constants, unchanged parameters or simple arithmetic
+on them. A call in an element or a later write can prevent that certificate.
+Independent functions keep their usual value certificates.
 
 Two loop forms can read and update fields or call methods:
 `for i := a; i < b; i++` and `for i < b { …; i++ }`. The body must leave

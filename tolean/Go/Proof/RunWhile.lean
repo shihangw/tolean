@@ -155,6 +155,20 @@ theorem no_continue {q : Eval.Program} {f : Nat} {Γ Γ' : Ctx} {c c' : Code}
     simp only [Code.on, evalCode] at h
     rcases retCall_ends q f sp s e (lhsNames_append (lhsNames_idents s rs) (lhsNames_idents s ts))
       (two_names h0 hW hh.1) _ ts (by simp [h0]) ss h with ⟨_, h⟩ | ⟨_, h⟩ <;> cases h
+  | @boundedAppend _ _ _ st _ sp sx sc sf sy x es _ _ _ _ _ _ _ _ _ _ _ _ _ ih₁ ih₂ =>
+    intro hc _ E E' h
+    simp only [Code.continues, Eval.stmtsContinue, Bool.or_eq_false_iff] at hc ih₁ ih₂
+    simp only [Code.on, evalCode] at h ih₁ ih₂
+    rw [Eval.exec] at h
+    rcases hx : Eval.execStmt q f E st with _ | ⟨E₁ | _ | _ | _ | _⟩ <;> simp [hx] at h
+    · rw [Eval.exec] at h
+      rcases hy : Eval.execStmt q f E₁ (.assign sp "=" [.ident sx x]
+        [.call sc (.ident sf "append") (.ident sy x :: es) false]) with _ | ⟨_ | _ | _ | _ | _⟩ <;> simp [hy] at h
+      · exact ih₂ (v := .int 0) hc.2.2 h
+      · rw [Eval.execStmt] at hy
+        obtain ⟨_, h⟩ := withValue_cont hy
+        cases hb : E₁.lookup x <;> simp [hb] at h
+    · exact ih₁ (v := .int 0) hc.1 hx
   | @cons _ _ _ st _ ss _ _ _ ih₁ ih₂ =>
     intro hc _ E E' h
     simp only [Code.continues, Eval.stmtsContinue, Bool.or_eq_false_iff] at hc ih₁ ih₂

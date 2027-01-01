@@ -147,9 +147,27 @@ elements with the code that the pass wrote.
 The code may read an element, including in a return expression. It cannot
 copy the slice, pass it to a call or return it. The source theorem keeps
 its conclusion for an index panic. Slice parameters, other element types,
-`make`, `len`, reslicing and `range` stay outside the check. So does
-`append`: the store proof needs a length limit that the value certificate
-does not impose.
+`make`, reslicing and `range` stay outside the check.
+
+The checker accepts `len(xs)` and one `xs = append(xs, …)` immediately
+after the declaration. It checks that the names refer to the built-ins.
+`BasicCode.boundedAppend` uses the preceding statement to bound the length.
+If the literal evaluates normally, its length equals the number of
+expressions in it. Each further argument contributes one element if it
+evaluates normally. The kernel checks that the sum fits in a signed 64-bit
+integer. The usual panic proof applies if an argument panics.
+
+This proof does not change the value interpreter's length limit or require
+an extra premise from the caller. The original `BasicCode.append` rule
+still uses that limit. Both rules use the same proof for the backing array.
+The checker rejects keyed literals, spread arguments, intervening statements
+and repeated growth of the same slice.
+
+The value certificate can cover a later indexed read when the integer
+list literal and the append are the only bindings of that local. Both
+lists must have elements that `literalItem` admits. The link proof then
+sees a list of the same kind as a single literal. Calls or other indexes
+in the elements stay outside this rule.
 
 ## Loops
 

@@ -156,6 +156,7 @@ structure Shape where
   bools : List String := []
   outputs : List (String × Kind) := []
   castInt : Bool := false
+  sliceLen : Bool := false
 
 /-- The ordinary result of a function or method with one scalar result. -/
 def Shape.result (d : Shape) (g : String) : Kind := (d.outputs.lookup g).getD .int
@@ -165,6 +166,7 @@ def Shape.params (d : Shape) (g : String) : List Kind := (d.inputs.lookup g).get
 
 def Shape.sigs (d : Shape) : Sigs := {
   structs := fun t => if t = d.name then some d.fs else none
+  len := d.sliceLen
   elems := fun e => match e with
     | .ident _ "int" => if d.castInt then some .int else none
     | _ => none
@@ -393,11 +395,23 @@ private def expression (d : Shape) (b : Mode) (K : String → Option Kind) :
       let ⟨ht⟩ ← takes .int k
       return ⟨.int, .convert (by simp [active, Shape.sigs, hc]) hk he (.inl ht)⟩
   | .call _ (.ident _ g) es false => do
-    let ⟨hg⟩ ← test (g ∈ d.roots)
-    let ⟨hk⟩ ← absent (K g)
-    let ⟨as, ha⟩ ← arguments d b K es (d.params g)
-    return ⟨d.result g, .call (ks := d.params g) (ks' := as) (by simp [active, Shape.sigs, hg])
-      (callable ..) hk ha.1 ha.2.1 ha.2.2.1 ha.2.2.2⟩
+    if h : g = "len" ∧ d.sliceLen = true then
+      let ⟨hn⟩ ← absent (K "len")
+      match es with
+      | [.ident _ x] =>
+        match hx : K x with
+        | some (.owned k) => return ⟨.int, by
+            rw [h.1]; exact .len h.2 hn hx (.inr ⟨k, .inr (.inl rfl)⟩)⟩
+        | some (.slice k) => return ⟨.int, by
+            rw [h.1]; exact .len h.2 hn hx (.inr ⟨k, .inl rfl⟩)⟩
+        | _ => none
+      | _ => none
+    else
+      let ⟨hg⟩ ← test (g ∈ d.roots)
+      let ⟨hk⟩ ← absent (K g)
+      let ⟨as, ha⟩ ← arguments d b K es (d.params g)
+      return ⟨d.result g, .call (ks := d.params g) (ks' := as) (by simp [active, Shape.sigs, hg])
+        (callable ..) hk ha.1 ha.2.1 ha.2.2.1 ha.2.2.2⟩
   | _ => none
 
 private def arguments (d : Shape) (b : Mode) (K : String → Option Kind) :
@@ -609,6 +623,26 @@ private def counter (p : Program) (q : Eval.Program) (d : Shape) (b : Mode) (Γ 
   | .int | .const => return ⟨.define hx.1 ⟨hx.2, rfl⟩ rfl he.uses rfl⟩
   | _ => none
 
+private def appendBuiltin (p : Program) (q : Eval.Program) : Check (AppendBuiltin p q) := do
+  let ⟨hw⟩ ← test (p.impl.width = 64 ∧ p.names.contains "append" = false)
+  let ⟨hf⟩ ← absent (p.funcs.lookup "append")
+  let ⟨ht⟩ ← absent (p.types.lookup "append")
+  let ⟨hg⟩ ← absent (p.globals.lookup "append")
+  match hb : Eval.builtin q "append" with
+  | some .append => return ⟨⟨hw.1, hb, hf, ht, hw.2, hg⟩⟩
+  | _ => none
+
+/-- On a normal exit an unkeyed literal has exactly one element per expression. -/
+private theorem literalLength (q : Eval.Program) (f : Nat) (E E' : Eval.Env) (vs : List Eval.Val)
+    (s t u v : Span) (x : String) (te : Expr) (es : List Expr) (hk : es.any Eval.isKeyed = false)
+    (he : Eval.execStmt q f E (.assign s ":=" [.ident t x] [.composite u (some (.sliceType v te)) es]) =
+      some (.normal E')) (hv : E'.lookup x = some (.slice vs)) : vs.length = es.length := by
+  rw [Eval.execStmt] at he
+  simp only [Eval.AssignKind.ofString?, Eval.eval, hk, Bool.false_eq_true, if_false] at he
+  rcases h : Eval.evalList q f E es with _ | _ | ws <;> rw [h] at he <;> cases he
+  simp at hv
+  exact hv ▸ evalList_count h
+
 private def noState (q : Eval.Program) (x : String) : Check (Proof.Unused.NoState q x) := do
   let ⟨h⟩ ← test (x ∉ q.vars.map (·.1))
   return ⟨by intro f; unfold Eval.stateNames; split <;> simp [h]⟩
@@ -680,6 +714,37 @@ private def code (p : Program) (q : Eval.Program) (d : Shape) (b : Mode) (inside
     (Γ : Ctx) → (ss : List Stmt) → Option {r : List Stmt × Ctx //
       CodeFor p q d b Γ (.list r.1) (.list ss) r.2}
   | Γ, [] => some ⟨([], Γ), .nil⟩
+  | Γ, .assign s ":=" [.ident t x] [.composite u (some (.sliceType v (.ident w "int"))) items] ::
+      .assign sp "=" [.ident sx y] [.call sc (.ident sf "append") (.ident sy z :: es) false] :: ss => do
+    -- A package may instead declare an ordinary function named append.
+    if x ≠ y ∨ x ≠ z then
+      let ⟨(o, Δ), h⟩ ← one p q d b Γ (.assign s ":=" [.ident t x]
+        [.composite u (some (.sliceType v (.ident w "int"))) items])
+      let ⟨(os, Ω), ho⟩ ← code p q d b inside Δ (.assign sp "=" [.ident sx y]
+        [.call sc (.ident sf "append") (.ident sy z :: es) false] :: ss)
+      return ⟨(o :: os, Ω), .cons h ho⟩
+    let ⟨hx⟩ ← test (x = y ∧ x = z ∧ x ≠ "_" ∧ x ≠ "")
+    let ⟨hb⟩ ← test (items.any Eval.isKeyed = false ∧ items.length + es.length ≤ 2 ^ 63 - 1)
+    let ⟨hn⟩ ← absent (Γ.head?.bind (·.lookup x))
+    let ⟨he⟩ ← intLiteral d b (Γ.flatten.lookup ·) u v w items
+    let Δ := Γ.declare x (.owned .int)
+    let ⟨bi⟩ ← appendBuiltin p q
+    let ⟨hg⟩ ← absent (Δ.flatten.lookup "append")
+    let ⟨ks, ha⟩ ← arguments d b (Δ.flatten.lookup ·) es (List.replicate es.length .int)
+    let ⟨(os, Ω), ho⟩ ← code p q d b inside Δ ss
+    let lit := Expr.composite u (some (.sliceType v (.ident w "int"))) items
+    return ⟨(.assign s ":=" [.ident t x] [lit] :: .assign sp "=" [.ident sx x]
+        [.call sc (.ident sf "append") (.ident sy x :: es) false] :: os, Ω), by
+      obtain ⟨rfl, rfl, h1, h2⟩ := hx
+      refine .boundedAppend (k := .int) (ks := ks) (.defineNew h1 ⟨h2, rfl⟩ hn rfl he)
+        ?_ bi (by simp [Ctx.declare_flatten]) hg (ha.2.1.trans ha.1.symm) ha.2.2.1 ?_ ho
+      · intro f E E' vs hn hv
+        rw [literalLength q f E E' vs s t u v x _ items hb.1 hn hv]
+        exact hb.2
+      · intro i hi
+        have ht := ha.2.2.2 i (by rw [← ha.2.1]; exact hi) hi
+        rw [List.getElem_replicate] at ht
+        exact ht⟩
   | Γ, .assign s "=" [.selector sl (.ident sx y) f]
       [.call sc (.selector t (.ident u x) g) es false] :: ss => do
     if g ∈ d.reads then
@@ -1040,8 +1105,9 @@ def infer (decls : List Decl) : Option Shape := do
   guard (fs.all fun f => f.1 != "_")
   let bools := ["true", "false"].filter fun x => !(program {} decls).names.contains x && !q.names.contains x
   let castInt := !(program {} decls).names.contains "int" && !q.names.contains "int"
+  let sliceLen := !(program {} decls).names.contains "len" && !q.names.contains "len"
   let fields ← fs.mapM fun f => do return (f.1, ← inputKind f)
-  let d ← decls.foldlM (classify q) ({ name := t, fs := fields, bools, castInt } : Shape)
+  let d ← decls.foldlM (classify q) ({ name := t, fs := fields, bools, castInt, sliceLen } : Shape)
   guard (!(d.updates ++ d.changes ++ d.reads ++ d.observes ++ d.makes).isEmpty)
   return d
 
@@ -1080,6 +1146,17 @@ private def conversions (p : Program) (q : Eval.Program) (d : Shape) : Check (Co
     | _ => none
   else return ⟨by intro t k h; simp [Shape.sigs, hc] at h⟩
 
+private def lengths (p : Program) (q : Eval.Program) (d : Shape) : Check (LenAgrees p q d.sigs) := do
+  if h : d.sliceLen = true then
+    let ⟨hw⟩ ← test (p.impl.width = 64 ∧ p.names.contains "len" = false)
+    let ⟨hf⟩ ← absent (p.funcs.lookup "len")
+    let ⟨ht⟩ ← absent (p.types.lookup "len")
+    let ⟨hg⟩ ← absent (p.globals.lookup "len")
+    match hb : Eval.builtin q "len" with
+    | some .len => return ⟨fun _ => ⟨hw.1, hb, hf, ht, hw.2, hg, by intro h'; cases h'⟩⟩
+    | _ => none
+  else return ⟨fun he => absurd he h⟩
+
 private def slices (p : Program) (q : Eval.Program) (d : Shape) : Check (SlicesAgree p q d.sigs) := do
   if hc : d.castInt = true then
     let ⟨hz⟩ ← test (Eval.zeroOf q (.ident default "int") = some (.int 0))
@@ -1113,6 +1190,7 @@ private def verify (decls : List Decl) (d : Shape) :
   let ⟨hi⟩ ← empty p.inits
   let ⟨hcast⟩ ← conversions p q d
   let ⟨hsl⟩ ← slices p q d
+  let ⟨hlen⟩ ← lengths p q d
   let ⟨hb⟩ ← every (boolName p q d) d.bools
   let ⟨hs⟩ ← structInfo p q d
   let ⟨hu⟩ ← every (update p q d) d.updates
@@ -1133,7 +1211,7 @@ private def verify (decls : List Decl) (d : Shape) :
       exact hb x hx
     · intro x i h; cases h
     · exact hs
-    · intro h; cases h
+    · exact hlen
     · intro x h; cases h
     · exact hsl
     · exact hcast

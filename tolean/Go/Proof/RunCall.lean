@@ -33,10 +33,10 @@ checks them for a subset of the output of `Pointers.lower`. The certificate comm
 uses that check to prove a theorem about the original program.
 
 `append` in `Spec/Eval.lean` can make a slice that is longer than an `int` counts,
-and a string can have more bytes than that, which is not possible in Go. A package that
-calls `append`, or `len` on a string, therefore needs `Eval.Program.lengthLimit` here
-(`SlicesAgree`, `LenAgrees`), and these theorems say nothing about a run that would make
-such a slice or read such a length.
+and a string can have more bytes than that, which is not possible in Go.
+`BasicCode.boundedAppend` proves a bound from the preceding statement. The general
+append rule and `len` on a string need `Eval.Program.lengthLimit` here (`SlicesAgree`,
+`LenAgrees`). They say nothing about a run that would exceed that limit.
 -/
 namespace tolean.Go.Run
 

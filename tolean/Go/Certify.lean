@@ -622,10 +622,16 @@ def deepIndex (free : List String) (depths : List (String × Nat)) (params : Lis
   -- literal that the proof may index.
   let item (n : String) :=
     params.any (fun (m, t) => m == n && !(t matches .list _)) && once n == 0
-  -- A parameter, or a local with a single binding, the `let` of a list literal
-  -- whose items index nothing.
+  -- An append of literal items to a local integer list literal still gives
+  -- the link proof a list of literal items. Require exactly these two bindings.
+  let extended (n : String) :=
+    !(params.any (·.1 == n)) && (match bound.filter (·.1 == n) with
+      | [(_, some (.list xs .int)), (_, some (.ext .sliceAppend [.var x, .list ys .int]))] =>
+        x == n && xs.all (literalItem item) && ys.all (literalItem item)
+      | _ => false)
+  -- A parameter or a local list literal whose items index nothing.
   let literal (n : String) :=
-    (params.any (·.1 == n) && once n == 0) || (once n == 1 && bound.any fun
+    (params.any (·.1 == n) && once n == 0) || extended n || (once n == 1 && bound.any fun
       | (m, some (.list items _)) => m == n && !(params.any (·.1 == n)) &&
         items.all (literalItem item)
       | _ => false)

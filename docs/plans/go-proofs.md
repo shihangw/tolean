@@ -342,15 +342,26 @@ not that the array has one owner.
 For an entry that needs the pointer pass, `PointerPass.check` now builds
 a proof of ownership for `xs := []int{…}` with no keys. It checks each
 element, read and write against the store rules. It rejects aliases, slice
-parameters and results, other element types, `var`, `make`, `len`, reslicing
-and `append`. The existing value proof must also succeed. For example,
-it can handle a read after one indexed write but not after two in sequence.
+parameters and results, other element types, `var`, `make` and reslicing.
+It accepts `len(xs)`. The existing value proof must also succeed. For
+example, it can handle a read after one indexed write but not after two
+in sequence.
 
-The store interpreter already models backing arrays. `BasicCode.append`
-handles both reuse and allocation. Its proof requires the value interpreter
-to limit the length to the largest signed 64-bit integer. The certificates
-use a program without that limit. The next step needs a proof that the
-limit cannot change the result for the calls it covers.
+`BasicCode.boundedAppend` allows a statement to establish the length bound
+for the next append. The checker uses an unkeyed literal immediately
+before `xs = append(xs, …)`. The two lists of expressions give the exact
+length on success. The kernel checks the sum against the largest signed
+64-bit integer. The store proof covers both reuse and allocation, without
+a new input premise or a change to the value interpreter. The certificate
+can index the result of an append to a local integer list literal when both
+lists have simple elements and the local has no other binding.
+
+A loop that grows one slice across iterations still needs a bound. For
+`for i := a; i < b; i++`, start with the length before the loop and add
+at most `max(0, b - a)` times the largest number of elements that one
+iteration can append. Compute that bound as a mathematical integer, not
+with Go subtraction, which can wrap. The loop proof must carry the bound
+through each step and account for every path that can reach the append.
 
 ## Function parameters and generic functions
 
