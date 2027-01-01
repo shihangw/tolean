@@ -78,13 +78,14 @@ have a named pointer receiver. An entry function returns one scalar of
 these types. A method can return one scalar or nothing. A constructor
 returns one unnamed pointer.
 
-Scalar expressions can call functions and readers. They include arithmetic,
-comparisons and short-circuit Boolean operators. The checker also accepts
+Scalar expressions can call functions and readers. They include `+`, `-`,
+`*`, `/`, `%`, unary `-`, comparisons and short-circuit Boolean operators. The checker also accepts
 string concatenation and byte indexing. A byte can be compared with a byte
 or an in-range constant, or converted to `int`. The proof excludes binary
 operations on two untyped integers. Go evaluates them at arbitrary precision.
 It also excludes `len` on strings because the value interpreter would need a
-length limit that the pass does not supply.
+length limit that the pass does not supply. The check also fails on bitwise
+operators, shifts and unary `+`.
 
 A local can start with `p := &T{}` or a call to a constructor. A constructor
 can return either of these expressions or its own fresh local. The checker
@@ -92,6 +93,13 @@ handles field reads and writes through a pointer, including increments and
 compound assignments. It accepts calls to changing methods without results
 as statements. For `y.f = x.m()`, the caller takes back the changed struct
 before it sets the field, even when `x` and `y` name the same variable.
+
+The check fails on some statements that Go allows. It rejects `var`
+declarations, assignments to several targets, `_ = p.n` and a compound
+assignment to a local, such as `x += 2`. You can write `x = x + 2` or `x++`
+instead. When a method changes its receiver and also returns a value, the
+check accepts the call only in an assignment to a field. It rejects
+`return p.Next()`, `x := p.Next()` and a statement that drops the result.
 
 The check fails on pointer copies and reassignment to an existing pointer.
 It rejects package variables, including methods that write them. It also

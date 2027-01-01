@@ -264,9 +264,16 @@ pointer. A method can return one scalar or nothing. A changing method can end in
 explicit `return`. A resultless reader must fall through. The proof checks
 that exit but not a call to such a reader as a statement.
 
-Scalar expressions include arithmetic, comparisons and Boolean operations.
+Scalar expressions include `+`, `-`, `*`, `/`, `%`, unary `-`, comparisons and
+Boolean operations.
 The checker also handles string concatenation and byte indexing. It leaves
-out operations on two untyped integers and `len` on strings.
+out operations on two untyped integers, `len` on strings, bitwise operators,
+shifts and unary `+`.
+
+The checker rejects `var` declarations, assignments to several targets,
+`_ = p.n` and a compound assignment to a local, such as `x += 2`. A method
+can change its receiver and return a value, but then the checker accepts the
+call only in an assignment to a field.
 
 Local pointers start with `p := &T{}` or a constructor call. The check
 rejects reassignment such as `p = &T{}` and pointer copies. Package variables
