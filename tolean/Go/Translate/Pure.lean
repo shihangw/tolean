@@ -173,9 +173,9 @@ def leanKeywords : List String :=
 
 /-- Names that the output of this part may not bind. They are the names that
 would need quotes, the Lean names that the output uses, and Go's predeclared
-names, whose meaning a local would change. For a name that `quotedOK` does not
-accept either, this part refuses the function, and the older string
-translation writes it. -/
+names, whose meaning a local would change. `bindOK` accepts some of them. For
+the others this part refuses the function, and the older string translation
+writes it. -/
 def takenNames : List String :=
   leanKeywords ++ IR.leanNames.map (·.1) ++
     ["tolean", "true", "false", "int", "int64", "bool", "string", "nil", "_", "init"]
@@ -186,11 +186,24 @@ def quotedOK (name : String) : Bool :=
   (tolean.IR.leanReserved.contains name || tolean.IR.leanImported.contains name) &&
     !["_root_", "Type", "Prop", "Sort"].contains name
 
+/-- Names that only the output of the string translation uses for itself. Here
+they are names like any other. -/
+def freeHere : List String := ["this", "rest"]
+
 def nameOK (name : String) : Bool := !takenNames.contains name
 
 /-- A name that a function, a struct type, a field, a parameter or a local may
-have: one that `nameOK` accepts, or a keyword that the printer quotes. -/
-def bindOK (name : String) : Bool := nameOK name || quotedOK name
+have: one that `nameOK` accepts, a keyword that the printer quotes, or one of
+`freeHere`. -/
+def bindOK (name : String) : Bool := nameOK name || quotedOK name || freeHere.contains name
+
+/-- Names that Lean declares in the namespace of a structure, so that neither a
+field nor a method of a struct type can have one. -/
+def structureNames : List String :=
+  ["mk", "rec", "recOn", "casesOn", "noConfusion", "noConfusionType", "ctorIdx",
+    "_sizeOf_1", "_sizeOf_inst"]
+
+def fieldOK (name : String) : Bool := bindOK name && !structureNames.contains name
 
 /-- The type of the subset that a predeclared type name names. -/
 def basicType : String → Option Ty
@@ -243,7 +256,7 @@ def fieldTys (ctx : Ctx) : List (String × Expr) → Option (List (String × Ty)
   | [] => some []
   | (f, te) :: fs => do
     let t ← basicTypeOf ctx te
-    if bindOK f then return (f, t) :: (← fieldTys ctx fs) else none
+    if fieldOK f then return (f, t) :: (← fieldTys ctx fs) else none
 
 /-- The fields of a struct type, with their types, when the type has a name
 that the output may use, its fields have distinct names, and `fieldTys`
@@ -614,6 +627,22 @@ def fillKeyed : List (String × Ty) → List String → List (IR.Expr × Ty) →
     else ((f, zeroCode t) :: ·) <$> fillKeyed tys (k :: ks) (c :: cs)
   | _, _, _ => none
 
+/-- The elements `cs` of a keyed struct literal with the keys `ks`, in the order of the
+fields `tys`. -/
+def inFieldOrder (tys : List (String × Ty)) (ks : List String) (cs : List (IR.Expr × Ty)) :
+    List (String × IR.Expr × Ty) :=
+  tys.filterMap fun (f, _) => ((ks.zip cs).lookup f).map (f, ·)
+
+/-- The elements of a keyed struct literal in the order of the fields. When an element has
+a check, they keep the order of the source, which is the order of the checks. -/
+def orderKeyed (tys : List (String × Ty)) (ks : List String) (cs : List (IR.Expr × Ty)) :
+    List String × List (IR.Expr × Ty) :=
+  if ks.length == cs.length && decide ks.Nodup && ks.all (tys.map (·.1)).contains &&
+      (divisors.divisorsList (cs.map (·.1))).isEmpty then
+    let ps := inFieldOrder tys ks cs
+    (ps.map (·.1), ps.map (·.2))
+  else (ks, cs)
+
 /-- The object of `c.f` needs parentheses unless it is a name. -/
 def fieldWrap : IR.Expr → Bool
   | .var _ => false
@@ -807,18 +836,20 @@ def translateExpr (ctx : Ctx) (env : Env) : Nat → Expr → TM (IR.Expr × Ty)
       let some ft := tys.lookup f | reject sp s!"'{name}' has no field '{f}'"
       pure (.field c (fieldWrap c) f, ft)
     -- `S{…}`: a struct literal with no elements, with every field in order,
-    -- or with a key for every field in order.
+    -- or with keys.
     | .composite sp (some (.ident _ name)) elts => do
       let some tys := structTys ctx name | reject sp s!"'{name}' is not a struct type of the subset"
       let ref : DeclRef := ⟨"", name⟩
       if elts.isEmpty then pure (.struct (tys.map fun (f, t) => (f, zeroCode t)) ref [], .strct name)
       else if elts.any (Eval.keyName? · |>.isSome) && !keysInOrder elts (tys.map (·.1)) then do
-        -- Keys that leave out fields: the others get their zero values.
+        -- Keys that leave out fields, whose values are zero, or that come in
+        -- another order.
         let some keys := elts.mapM Eval.keyName?
           | reject sp "a struct literal must key all its elements or none"
         let codes ← translateArgs ctx env fuel (elts.map Eval.elemValue)
+        let (keys, codes) := orderKeyed tys keys codes
         let some fl := fillKeyed tys keys codes
-          | reject sp "a keyed struct literal must name fields once, in the order of the fields, with values that fit"
+          | reject sp "a keyed struct literal must name fields once, with values that fit, and in the order of the fields when a value can panic"
         pure (.struct fl ref [], .strct name)
       else
         unless keysInOrder elts (tys.map (·.1)) do

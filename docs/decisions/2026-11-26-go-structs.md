@@ -32,10 +32,6 @@ stay on the string translation.
 
 ## Why some forms are refused
 
-- A keyed literal with fields out of order: Go still evaluates the
-  elements in the order written, so the output would have to evaluate them
-  in one order and place them in another. Accepting it would make the proof
-  follow two orders.
 - A field whose type is a struct, a named type or anything else outside the
   four basic types, and embedded fields: each needs its own rules for zero
   values and selectors.
@@ -61,6 +57,24 @@ written. `fillKeyed_sound` and `structLit_keyed` in `Proof/Expr.lean` prove
 that the result is the struct that the interpreter builds, with the
 elements' divisors in order. The differential generator leaves out some
 fields of keyed literals.
+
+## Keys out of order
+
+These were refused at first, because Go evaluates the elements in the order
+written. A later change accepts them when no element has a check for a panic.
+The output then writes the elements in the order of the fields
+(`Pure.orderKeyed`), and the order of evaluation cannot change the result. An
+element with a check still needs the order of the fields, because two checks
+can give different panics. `orderKeyed_sound` in `Proof/Expr.lean` proves that
+the reordered elements have the same values and checks, and the differential
+generator shuffles the keys of some literals.
+
+A field, a method of a struct type or an interface method cannot have a name that
+Lean declares for every structure, such as `mk` or `rec`
+(`Pure.structureNames`). Both translators refuse it, because Lean cannot compile
+the output. The output writes an interface as a structure with a field for each
+method, so the limit covers interface methods too. A method of any other type may
+have such a name, because the output declares no structure for the type.
 
 ## `==` and `!=` on structs
 
