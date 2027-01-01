@@ -511,27 +511,39 @@ def typeText (n : String) : TM String := do
   let s ← get
   return if s.hidden.contains n then s!"_root_.{s.ns}.{leanName n}" else leanName n
 
+/-- Names that the output uses. A local with such a name gets another one. -/
+def outputNames : List String :=
+  ["true", "false", "none", "some", "default", "pure", "decide", "Go", "Int", "Bool", "String",
+    "UInt8", "List", "Vector", "Sum", "Id", "Except", "ExceptT", "StateM", "Unit"]
+
 /-- The Lean name `lt` of the type `t`. A type of the package named `Int` cannot
 hide the basic type. -/
 def rootName (t : Ty) (lt : String) : String :=
-  if [Ty.int, .bool, .byte, .string].contains t then "_root_." ++ lt else lt
+  if [Ty.int, .bool, .byte, .string].contains t && !lt.startsWith "_root_." then "_root_." ++ lt
+  else lt
+
+/-- `name`, a name that the output takes from Lean, as `full` when a field of
+the structure that is being written has the name `head`. The field would
+capture it. -/
+def outside (head name : String) (full : String := "_root_." ++ name) : TM String := do
+  return if (← get).hidden.contains head then full else name
 
 /-- The Lean type for `t`. `State` is the state type of the current function, for
 interface types. -/
 partial def leanType (t : Ty) : TM String := do
   match t with
-  | .int => return "Int"
-  | .bool => return "Bool"
-  | .string => return "String"
-  | .byte => return "UInt8"
-  | .error => return "Go.error"
-  | .context => return "Go.Context"
-  | .slice e => return s!"(List {← leanType e})"
-  | .array n e => return s!"(Vector {← leanType e} {n})"
+  | .int => outside "Int" "Int"
+  | .bool => outside "Bool" "Bool"
+  | .string => outside "String" "String"
+  | .byte => outside "UInt8" "UInt8"
+  | .error => outside "Go" "Go.error" "_root_.tolean.Go.error"
+  | .context => outside "Go" "Go.Context" "_root_.tolean.Go.Context"
+  | .slice e => return s!"({← outside "List" "List"} {← leanType e})"
+  | .array n e => return s!"({← outside "Vector" "Vector"} {← leanType e} {n})"
   | .localMap k v =>
     let part := fun t => do return rootName t (← leanType t)
     return s!"(_root_.List ({← part k} × {← part v}))"
-  | .tuple [] => return "Unit"
+  | .tuple [] => outside "Unit" "Unit"
   | .tuple ts => return "(" ++ " × ".intercalate (← ts.mapM leanType) ++ ")"
   | .named n =>
     match ← lookupType n with
@@ -544,7 +556,7 @@ partial def leanType (t : Ty) : TM String := do
       | [t] => t
       | ts => .tuple ts)
     return s!"({" → ".intercalate ((← ps.mapM leanType) ++ [r])})"
-  | .erased | .nil => return "Unit"
+  | .erased | .nil => outside "Unit" "Unit"
 
 /-- The underlying type of a named type, through aliases and definitions. -/
 partial def underlying (t : Ty) : TM Ty := do
@@ -576,14 +588,14 @@ def methodStruct? (t : Ty) : TM (Option String) := do
 partial def zeroOf (t : Ty) : TM String := do
   match ← underlying t with
   | .int => return "0"
-  | .bool => return "false"
+  | .bool => outside "false" "false" "_root_.Bool.false"
   | .string => return "\"\""
   | .byte => return "0"
-  | .error => return "(none : Go.error)"
+  | .error => return s!"({← outside "none" "none" "_root_.Option.none"} : {← leanType .error})"
   | .slice _ => return "[]"
-  | .array n e => return s!"(Vector.replicate {n} {← zeroOf e})"
+  | .array n e => return s!"({← outside "Vector" "Vector.replicate" "_root_.Vector.replicate"} {n} {← zeroOf e})"
   | .named n => return "({} : " ++ (← typeText n) ++ ")"
-  | _ => return "default"
+  | _ => outside "default" "default" "_root_.Inhabited.default"
 
 /-- The fields of a struct type, by name. -/
 def structFields (n : String) : TM (List (String × Ty)) := do
@@ -728,11 +740,6 @@ def lookupLocal (n : String) : TM (Option Local) := do
   for scope in (← get).scopes do
     if let some l := scope.find? (·.go == n) then return some l
   return none
-
-/-- Names that the output uses. A local with such a name gets another one. -/
-def outputNames : List String :=
-  ["true", "false", "none", "some", "default", "pure", "decide", "Go", "Int", "Bool", "String",
-    "UInt8", "List", "Vector", "Sum", "Id", "Except", "ExceptT", "StateM", "Unit"]
 
 /-- A Lean name that no local uses. Except for the own name of a Go local, it
 also avoids each name of the package. `base` can be a Lean name in quotes, and
@@ -2402,7 +2409,11 @@ def transType (td : TypeDef) : TM String := do
       match ← underlying t with
       | .int | .bool | .string | .byte => pure ()
       | _ => basic := false
-      lines := lines ++ [s!"  {leanName fname} : {lt} := {← zeroOf t}"]
+      -- A method `T.M` is in the namespace of `T`, where a field with the name
+      -- of a Lean type or value, such as `Int`, would capture it. A protected
+      -- field is read only as `x.Int`.
+      let mark := if outputNames.contains fname then "protected " else ""
+      lines := lines ++ [s!"  {mark}{leanName fname} : {lt} := {← zeroOf t}"]
     modify fun s => { s with hidden := [] }
     return "\n".intercalate lines ++
       (if basic then "\nderiving Inhabited, DecidableEq" else "\nderiving Inhabited")
