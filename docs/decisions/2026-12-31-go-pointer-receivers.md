@@ -147,9 +147,39 @@ elements with the code that the pass wrote.
 The code may read an element, including in a return expression. It cannot
 copy the slice, pass it to a call or return it. The source theorem keeps
 its conclusion for an index panic. Slice parameters, other element types,
-`make`, `len`, reslicing and `range` stay outside the check. So does
-`append`: the store proof needs a length limit that the value certificate
-does not impose.
+`make`, reslicing and `range` stay outside the check.
+
+The checker accepts `len(xs)` and one `xs = append(xs, …)` immediately
+after the declaration. It checks that the names refer to the built-ins.
+`BasicCode.boundedAppend` uses the preceding statement to bound the length.
+If the literal evaluates normally, its length equals the number of
+expressions in it. Each further argument contributes one element if it
+evaluates normally. The kernel checks that the sum fits in a signed 64-bit
+integer. The usual panic proof applies if an argument panics.
+
+This proof does not change the value interpreter's length limit or require
+an extra premise from the caller. The original `BasicCode.append` rule
+still uses that limit. Both rules use the same proof for the backing array.
+The checker rejects keyed literals, spread arguments, intervening statements
+and repeated growth of the same slice. A loop can declare a fresh slice
+and append to it on each iteration, but cannot grow a slice declared
+outside the loop.
+
+The value certificate can cover a later indexed read when the integer
+list literal and the append are the only bindings of that local. Both
+bindings must be consecutive in the same block of `IR.Body`. The flat
+list of bindings cannot tell whether a condition guards only the append.
+Such a condition can double the number of cases in the link proof. Both
+lists must have elements that `literalItem` admits. The link proof then
+sees a list of the same kind as a single literal. Calls or other indexes
+in the elements stay outside this rule.
+
+A function that uses this rule can have at most four index checks, on any
+slice. Eight lists that a loop reads, each under its own `if`, exhaust
+Lean's heartbeat limit. So do ten lists in a single branch. The limit
+stays well below both, and it counts reads of other slices because they
+add to the same proof. The generator counts the checks, not the reads in
+the IR, because the code for a panic can repeat the indexed expression.
 
 ## Loops
 

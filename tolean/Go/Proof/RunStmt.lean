@@ -310,6 +310,111 @@ theorem exec_var (n : Nat) (R : Env) (sp sg sv : Span) (x : String) {te : Expr} 
   refine congrArg _ (funext fun vs => ?_)
   by_cases h : vs.length = 1 <;> simp [h]
 
+/-- Evaluating an argument list produces one value per expression. -/
+theorem evalList_count {q : Eval.Program} {f : Nat} {es : List Expr} {vs : List Eval.Val}
+    (h : Eval.evalList q f E es = .ok vs) : vs.length = es.length := by
+  induction es generalizing vs with
+  | nil => rw [Eval.evalList] at h; cases h; rfl
+  | cons e es ih =>
+    rw [Eval.evalList_cons] at h
+    rcases he : Eval.eval q f E e with _ | _ | _ <;> rw [he] at h <;> try cases h
+    rcases ht : Eval.evalList q f E es with _ | _ | ws <;> rw [ht] at h <;> cases h
+    simp [ih ht]
+
+/-- The append rule can use the interpreter's limit or a bound established
+by the preceding statement. Both give the same store proof. -/
+private theorem append_agrees {q : Eval.Program} {f : Nat} (calls : CallsAgree p q S f)
+    {Γ : Ctx} {R : Env} (s : State p b O m Γ E R) {sp sx sc sf sx' : Span}
+    {x : String} {es : List Expr} {k : Kind} {ks' : List Kind}
+    (hx : Γ.flatten.lookup x = some (.owned k)) (builtin : AppendBuiltin p q)
+    (hΓ : Γ.flatten.lookup "append" = none) (hlen : ks'.length = es.length)
+    (hb : ∀ i (h : i < es.length) (h' : i < ks'.length), Basic S (Γ.flatten.lookup ·) es[i] ks'[i])
+    (ht : ∀ i (h' : i < ks'.length), Takes k ks'[i])
+    (bound : q.lengthLimit = some (2 ^ 63 - 1) ∨
+      ∀ vs, E.lookup x = some (.slice vs) → vs.length + es.length ≤ 2 ^ 63 - 1) :
+    let st := Stmt.assign sp "=" [.ident sx x] [.call sc (.ident sf "append") (.ident sx' x :: es) false]
+    ∃ n, Ends p b κ Γ Γ R (Eval.execStmt q f E st) (exec p n R st m) := by
+    intro st
+    dsimp only [st]
+    obtain ⟨vs, ws, r, a, t, u, hE, hR, hl, hne, hu, hk, _⟩ := s.owned hx
+    obtain ⟨hw', hbi, hf, hT, hN, hG⟩ := builtin
+    have hn := s.env.2.1 "append"
+    simp only [hΓ] at hn
+    rw [Eval.execStmt]
+    simp only [AssignKind.ofString?]
+    have hcall : Eval.eval q f E (.call sc (.ident sf "append") (.ident sx' x :: es) false) =
+        (Eval.evalList q f E es).andThen fun ws => Core.Res.lift (Eval.appendVals q.lengthLimit (.slice vs) ws) := by
+      eval_left
+      simp only [hn.1, hbi, Option.isSome_none, Bool.false_eq_true, if_false]
+      rw [Eval.eval, Eval.evalIdent, hE]
+      rfl
+    rw [hcall]
+    refine run_shift ?_ 1 fun n => exec_assign n R sp _ _
+    refine run_step Ends.stable (Le.of_succ fun n => (grows p n).operands R _)
+      (fun _ _ _ le => .bind (evalMulti_mono R _ le) fun _ => .refl _) ⟨2, operands_ident hne hR sx⟩ ?_
+    obtain ⟨z, hz, _⟩ := zero_has (O := O) (m := m) hk.holds
+    have hrun := fun n => eval_append_call (n := n) (es := es) (sc := sc) (sf := sf) (sx := sx') hw' hf hT hN
+      (hn.2.trans hG) hne hR hl hu hz
+    have hlist : Mono fun n => evalList p n R es := Le.of_succ fun n => (grows p n).evalList R es
+    obtain ⟨n, h⟩ := Runs.up (Runs.up (args_agree s.env (ks := List.replicate es.length k) (by simp) (by simpa using hlen)
+      (fun i h h' _ env => eval_agrees calls (hb i h h') env)
+      (fun i h h' => by simpa using ht i h')) hlist) (y := fun n => evalList p (n + 1) R es)
+      fun le => hlist (Nat.succ_le_succ le)
+    have hmulti := fun r (h : eval p (n + 6) R (.call sc (.ident sf "append") (.ident sx' x :: es) false) m = some r) =>
+      multi_of_eval R _ _ _ _ h
+    rcases hx' : Eval.evalList q f E es with _ | e | vs' <;> rw [hx'] at h
+    · exact ⟨0, trivial⟩
+    · obtain ⟨e, m', h, hp⟩ := h
+      exact run_error (hmulti (.error e, m') (by rw [hrun, bind_apply, h])) ⟨e, m', rfl, hp⟩
+    · obtain ⟨us, m', h, hv, hm⟩ := h
+      simp only [Core.Res.andThen, Eval.appendVals]
+      split
+      · next hr =>
+        have hr : vs.length + vs'.length ≤ 2 ^ 63 - 1 := by
+          rcases bound with hlim | hlim
+          · simpa [hlim] using hr
+          · rw [evalList_count hx']
+            exact hlim vs hE
+        obtain ⟨us', ha, hes⟩ := hv.elems hk
+        have s := s.grow hm
+        obtain ⟨r', m₁, m₂, h1, h2, s'⟩ := s.append hx hE hR (load_prefix hm hl) hu hes
+          (by simp only [InRange, List.length_append]; omega) z (p.impl.spare m')
+        refine run_step Ends.stable (evalMulti_mono R _) (fun _ => const_mono _)
+          (hmulti (.ok (.slice r', t), m₁) (by
+            rw [hrun, bind_apply, h]
+            simp [ha, ofOption, bind_apply, h1]
+            rfl)) ⟨0, ?_⟩
+        have hty : assignable p t (.slice r', t) = some (.slice r') :=
+          assignable_typed hu (by simp) (by rintro rfl; simp at hu) (by rintro rfl; simp at hu)
+        simp only [Core.Res.lift, Eval.withValue, hE]
+        exact ⟨R, m₂, by simp [assignAll, map_apply, assign_place hty h2], s', .refl _ _⟩
+      · exact ⟨0, trivial⟩
+
+/-- The next step may use what the preceding statement established on a normal exit. -/
+private theorem cons_agrees {q : Eval.Program} {f : Nat} {Γ Γ₁ Γ₂ : Ctx} {R : Env}
+    {st st' : Stmt} {ss ss' : List Stmt}
+    (head : ∃ n, Ends p b κ Γ Γ₁ R (Eval.execStmt q f E st) (exec p n R st' m))
+    (tail : ∀ {E' : Eval.Env} {O' : Nat → Prop} {m' : Store} {R' : Env}, Eval.execStmt q f E st = some (.normal E') →
+      State p b O' m' Γ₁ E' R' → ∃ n, Ends p b κ Γ₁ Γ₂ R' (Eval.exec q f E' ss) (execList p n R' ss' m')) :
+    ∃ n, Ends p b κ Γ Γ₂ R (Eval.exec q f E (st :: ss)) (execList p n R (st' :: ss') m) := by
+    obtain ⟨n₁, h₁⟩ := head
+    rw [Eval.exec]
+    refine run_shift ?_ 1 fun n => execList_eq n R st' ss'
+    rcases hx : Eval.execStmt q f E st with _ | ⟨E' | v | v | E' | E'⟩ <;> rw [hx] at h₁
+    · exact ⟨0, trivial⟩
+    · obtain ⟨R', m', h₁, ⟨_, s'⟩, he⟩ := h₁
+      refine run_step Ends.stable (exec_mono R st') (rest_mono ss') ⟨n₁, h₁⟩ ?_
+      obtain ⟨n₂, h₂⟩ := tail hx s'
+      exact ⟨n₂, h₂.after he⟩
+    · obtain ⟨R', m', ws, h₁, hv⟩ := h₁
+      exact run_step Ends.stable (exec_mono R st') (rest_mono ss') ⟨n₁, h₁⟩ ⟨0, R', m', ws, rfl, hv⟩
+    · obtain ⟨e, m', h₁, hp⟩ := h₁
+      exact run_error ⟨n₁, h₁⟩ ⟨e, m', rfl, hp⟩
+    · obtain ⟨R', m', h₁, hi⟩ := h₁
+      exact run_step Ends.stable (exec_mono R st') (rest_mono ss') ⟨n₁, h₁⟩ ⟨0, R', m', rfl, hi⟩
+    · obtain ⟨R', m', h₁, hi⟩ := h₁
+      exact run_step Ends.stable (exec_mono R st') (rest_mono ss') ⟨n₁, h₁⟩ ⟨0, R', m', rfl, hi⟩
+
 /-- From related states, basic code ends in the store interpreter as it does in
 `Spec/Eval.lean`. `int` has 64 bits, as it does there. -/
 theorem code_agrees (hw : p.impl.width = 64) {q : Eval.Program} {f : Nat}
@@ -323,24 +428,12 @@ theorem code_agrees (hw : p.impl.width = 64) {q : Eval.Program} {f : Nat}
     exact ⟨1, by rw [evalCode, Eval.exec]; exact ⟨R, m, by simp [runCode, execList], ⟨_, s⟩, .refl _ _⟩⟩
   | @cons Γ Γ₁ Γ₂ st st' ss ss' _ _ ih₁ ih₂ =>
     intro O b m E R s
-    obtain ⟨n₁, h₁⟩ := ih₁ s
-    simp only [evalCode, runCode] at h₁ ih₂ ⊢
-    rw [Eval.exec]
-    refine run_shift ?_ 1 fun n => execList_eq n R st' ss'
-    rcases hx : Eval.execStmt q f E st with _ | ⟨E' | v | v | E' | E'⟩ <;> rw [hx] at h₁
-    · exact ⟨0, trivial⟩
-    · obtain ⟨R', m', h₁, ⟨_, s'⟩, he⟩ := h₁
-      refine run_step Ends.stable (exec_mono R st') (rest_mono ss') ⟨n₁, h₁⟩ ?_
-      obtain ⟨n₂, h₂⟩ := ih₂ s'
-      exact ⟨n₂, h₂.after he⟩
-    · obtain ⟨R', m', ws, h₁, hv⟩ := h₁
-      exact run_step Ends.stable (exec_mono R st') (rest_mono ss') ⟨n₁, h₁⟩ ⟨0, R', m', ws, rfl, hv⟩
-    · obtain ⟨e, m', h₁, hp⟩ := h₁
-      exact run_error ⟨n₁, h₁⟩ ⟨e, m', rfl, hp⟩
-    · obtain ⟨R', m', h₁, hi⟩ := h₁
-      exact run_step Ends.stable (exec_mono R st') (rest_mono ss') ⟨n₁, h₁⟩ ⟨0, R', m', rfl, hi⟩
-    · obtain ⟨R', m', h₁, hi⟩ := h₁
-      exact run_step Ends.stable (exec_mono R st') (rest_mono ss') ⟨n₁, h₁⟩ ⟨0, R', m', rfl, hi⟩
+    exact cons_agrees (ih₁ s) fun _ s' => ih₂ s'
+  | @boundedAppend Γ Δ Γ₂ st st' sp sx sc sf sy x es k ks ss ss' _ bound bi hx hg hl hb ht _ ih₁ ih₂ =>
+    intro O b m E R s
+    refine cons_agrees (ih₁ s) fun he s' => ?_
+    exact cons_agrees (append_agrees calls s' hx bi hg hl hb ht (.inr fun vs => bound f E _ vs he))
+      fun _ s'' => ih₂ s''
   | @defineCall Γ Γ₂ sp s₁ ls e names ts V ks ss ss' hl h0 hk hc hd hn hh h _ ih =>
     intro O b m E R s
     obtain ⟨n₁, h₁⟩ := define_writer (κ := κ) hw calls s hl h0 hk hc hd hn hh h sp s₁
@@ -719,56 +812,8 @@ theorem code_agrees (hw : p.impl.width = 64) {q : Eval.Program} {f : Nat}
     exact ⟨R, m₂, by simp [assignAll, map_apply, assign_place ha hst], s', .refl _ _⟩
   | @append Γ sp sx sc sf sx' x es k ks' hx hS hΓ hlen hb ht =>
     intro O b m E R s
-    obtain ⟨vs, ws, r, a, t, u, hE, hR, hl, hne, hu, hk, _⟩ := s.owned hx
     obtain ⟨hw', hbi, hf, hT, hN, hG, hlim⟩ := calls.2.2.2.2.1.2.2 hS
-    have hn := s.env.2.1 "append"
-    simp only [hΓ] at hn
-    simp only [evalCode, runCode]
-    rw [Eval.execStmt]
-    simp only [AssignKind.ofString?]
-    have hcall : Eval.eval q f E (.call sc (.ident sf "append") (.ident sx' x :: es) false) =
-        (Eval.evalList q f E es).andThen fun ws => Core.Res.lift (Eval.appendVals q.lengthLimit (.slice vs) ws) := by
-      eval_left
-      simp only [hn.1, hbi, Option.isSome_none, Bool.false_eq_true, if_false]
-      rw [Eval.eval, Eval.evalIdent, hE]
-      rfl
-    rw [hcall]
-    refine run_shift ?_ 1 fun n => exec_assign n R sp _ _
-    refine run_step Ends.stable (Le.of_succ fun n => (grows p n).operands R _)
-      (fun _ _ _ le => .bind (evalMulti_mono R _ le) fun _ => .refl _) ⟨2, operands_ident hne hR sx⟩ ?_
-    obtain ⟨z, hz, _⟩ := zero_has (O := O) (m := m) hk.holds
-    have hrun := fun n => eval_append_call (n := n) (es := es) (sc := sc) (sf := sf) (sx := sx') hw' hf hT hN
-      (hn.2.trans hG) hne hR hl hu hz
-    have hlist : Mono fun n => evalList p n R es := Le.of_succ fun n => (grows p n).evalList R es
-    obtain ⟨n, h⟩ := Runs.up (Runs.up (args_agree s.env (ks := List.replicate es.length k) (by simp) (by simpa using hlen)
-      (fun i h h' _ env => eval_agrees calls (hb i h h') env)
-      (fun i h h' => by simpa using ht i h')) hlist) (y := fun n => evalList p (n + 1) R es)
-      fun le => hlist (Nat.succ_le_succ le)
-    have hmulti := fun r (h : eval p (n + 6) R (.call sc (.ident sf "append") (.ident sx' x :: es) false) m = some r) =>
-      multi_of_eval R _ _ _ _ h
-    rcases hx' : Eval.evalList q f E es with _ | e | vs' <;> rw [hx'] at h
-    · exact ⟨0, trivial⟩
-    · obtain ⟨e, m', h, hp⟩ := h
-      exact run_error (hmulti (.error e, m') (by rw [hrun, bind_apply, h])) ⟨e, m', rfl, hp⟩
-    · obtain ⟨us, m', h, hv, hm⟩ := h
-      simp only [Core.Res.andThen, Eval.appendVals, hlim, Option.all_some]
-      split
-      · next hr =>
-        have hr : vs.length + vs'.length ≤ 2 ^ 63 - 1 := by simpa using hr
-        obtain ⟨us', ha, hes⟩ := hv.elems hk
-        have s := s.grow hm
-        obtain ⟨r', m₁, m₂, h1, h2, s'⟩ := s.append hx hE hR (load_prefix hm hl) hu hes
-          (by simp only [InRange, List.length_append]; omega) z (p.impl.spare m')
-        refine run_step Ends.stable (evalMulti_mono R _) (fun _ => const_mono _)
-          (hmulti (.ok (.slice r', t), m₁) (by
-            rw [hrun, bind_apply, h]
-            simp [ha, ofOption, bind_apply, h1]
-            rfl)) ⟨0, ?_⟩
-        have hty : assignable p t (.slice r', t) = some (.slice r') :=
-          assignable_typed hu (by simp) (by rintro rfl; simp at hu) (by rintro rfl; simp at hu)
-        simp only [Core.Res.lift, Eval.withValue, hE]
-        exact ⟨R, m₂, by simp [assignAll, map_apply, assign_place hty h2], s', .refl _ _⟩
-      · exact ⟨0, trivial⟩
+    exact append_agrees calls s hx ⟨hw', hbi, hf, hT, hN, hG⟩ hΓ hlen hb ht (.inl hlim)
   | @assignElem Γ sp sl sx x i e k ki k' hx hi hki he hk' =>
     intro O b m E R s
     obtain ⟨vs, ws, r, a, t, u, hE, hR, hl, hne, hu, hk, _⟩ := s.owned hx

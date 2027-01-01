@@ -830,6 +830,12 @@ def isRange : Stmt → Bool
   | .range .. => true
   | _ => false
 
+/-- Both programs resolve the name to the built-in append. -/
+def AppendBuiltin (p : Program) (q : Eval.Program) : Prop :=
+  p.impl.width = 64 ∧ Eval.builtin q "append" = some .append ∧
+    p.funcs.lookup "append" = none ∧ p.types.lookup "append" = none ∧
+    p.names.contains "append" = false ∧ p.globals.lookup "append" = none
+
 /-- `BasicCode p q S κ Γ c c' Γ'`: the code `c` declares, assigns and tests variables
 of basic types, and it returns values that results of the kinds `κ` take. It
 calls the functions of `S`. The variables are those of `Γ`
@@ -843,6 +849,21 @@ inductive BasicCode (p : Program) (q : Eval.Program) (S : Sigs) (κ : List Kind)
     BasicCode p q S κ Γ (.stmt s) (.stmt s') Γ₁ → BasicCode p q S κ Γ₁ (.list ss)
         (.list ss') Γ₂ →
       BasicCode p q S κ Γ (.list (s :: ss)) (.list (s' :: ss')) Γ₂
+  /-- The preceding statement establishes a length bound for this append.
+  Unlike the general append rule, this does not need a limit in the value interpreter. -/
+  | boundedAppend {Γ Δ Γ₂ : Ctx} {st st' : Stmt} {sp sx sc sf sy : Span} {x : String}
+      {es : List Expr} {k : Kind} {ks : List Kind} {ss ss' : List Stmt} :
+    BasicCode p q S κ Γ (.stmt st) (.stmt st') Δ →
+    (∀ f E E' vs, Eval.execStmt q f E st = some (.normal E') → E'.lookup x = some (.slice vs) →
+      vs.length + es.length ≤ 2 ^ 63 - 1) →
+    AppendBuiltin p q → Δ.flatten.lookup x = some (.owned k) → Δ.flatten.lookup "append" = none →
+    ks.length = es.length →
+    (∀ i (h : i < es.length) (h' : i < ks.length), Basic S (Δ.flatten.lookup ·) es[i] ks[i]) →
+    (∀ i (h' : i < ks.length), Takes k ks[i]) →
+    BasicCode p q S κ Δ (.list ss) (.list ss') Γ₂ →
+    BasicCode p q S κ Γ
+      (.list (st :: .assign sp "=" [.ident sx x] [.call sc (.ident sf "append") (.ident sy x :: es) false] :: ss))
+      (.list (st' :: .assign sp "=" [.ident sx x] [.call sc (.ident sf "append") (.ident sy x :: es) false] :: ss')) Γ₂
   /-- `a, b := g(…)` for a function `g` that assigns package variables. `ts` are the
   names for their new values. -/
   | defineCall {Γ Γ₂ : Ctx} {sp s : Span} {ls : List Expr} {e : Expr} {names ts V : List String}

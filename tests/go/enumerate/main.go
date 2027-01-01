@@ -2,7 +2,8 @@
 // admit but whose proofs Lean rejects (#425). It writes one small package
 // for each combination of index depth, leaf type, use of the leaf, source,
 // local alias, helper call, loop and writes, plus mixed reads in one loop
-// (mixed), branches without a loop (branches) and a few fixed shapes,
+// (mixed), branches without a loop (branches), appends to local literals
+// (appended) and a few fixed shapes,
 // certifies it, and compiles every certificate that covers a function. It
 // exits non-zero on an unexpected rejection.
 //
@@ -630,6 +631,65 @@ func scaling() []kase {
 	return out
 }
 
+// appended varies where a literal and its append run. A branch or loop can
+// enclose both statements, but cannot separate them. Read each result at
+// one or more positions to exercise the cost of the link proof.
+func appended() []kase {
+	var out []kase
+	for _, block := range []string{"Straight", "Branch", "Loop", "Arms", "LoopArms", "Conditional", "Gap"} {
+		for _, shape := range [][2]int{{1, 1}, {1, 4}, {2, 2}, {4, 1}, {5, 1}} {
+			lists, reads := shape[0], shape[1]
+			var b strings.Builder
+			b.WriteString("package p\nfunc F(i, v int) int {\ns := 0\n")
+			switch block {
+			case "Branch":
+				b.WriteString("if v > 0 {\n")
+			case "Loop", "LoopArms":
+				b.WriteString("for j := 0; j < 2; j++ {\n")
+			}
+			read := func(n int) {
+				if block == "LoopArms" {
+					fmt.Fprintf(&b, "if v > %d {\n", n)
+					defer b.WriteString("}\n")
+				}
+				for r := 0; r < reads; r++ {
+					fmt.Fprintf(&b, "s += a%d[i + %d]\n", n, r)
+				}
+			}
+			for n := 0; n < lists; n++ {
+				if block == "Arms" {
+					fmt.Fprintf(&b, "if v > %d {\n", n)
+				}
+				fmt.Fprintf(&b, "a%d := []int{v, %d}\n", n, n)
+				switch block {
+				case "Conditional":
+					fmt.Fprintf(&b, "if v > %d {\n", n)
+				case "Gap":
+					b.WriteString("s += v\n")
+				}
+				fmt.Fprintf(&b, "a%d = append(a%d, v + %d)\n", n, n, n)
+				if block == "Conditional" {
+					b.WriteString("}\n")
+				}
+				if block == "Arms" {
+					read(n)
+					b.WriteString("}\n")
+				}
+			}
+			for n := 0; block != "Arms" && n < lists; n++ {
+				read(n)
+			}
+			if block == "Branch" || block == "Loop" || block == "LoopArms" {
+				b.WriteString("}\n")
+			}
+			b.WriteString("return s\n}\n")
+			name := fmt.Sprintf("Append%sL%dR%d", block, lists, reads)
+			out = append(out, kase{name, b.String(), []string{"F"}})
+		}
+	}
+	return out
+}
+
 // all lists every case: the grid of specs, then the fixed shapes.
 func all() []kase {
 	var out []kase
@@ -668,7 +728,8 @@ func all() []kase {
 			}
 		}
 	}
-return append(append(append(append(append(append(append(out, mixed()...), branches()...), fixed...), comparisons()...), sequential()...), conditionLoops()...), scaling()...)
+	out = append(out, appended()...)
+	return append(append(append(append(append(append(append(out, mixed()...), branches()...), fixed...), comparisons()...), sequential()...), conditionLoops()...), scaling()...)
 }
 
 type result struct {
@@ -678,6 +739,10 @@ type result struct {
 // These families must keep their roots, not just compile an emitted helper.
 // In particular, a refusal must not hide a loss of main's dead-arm proofs.
 func requiresRoot(name string) bool {
+	if strings.HasPrefix(name, "Append") {
+		return !strings.HasPrefix(name, "AppendConditional") && !strings.HasPrefix(name, "AppendGap") &&
+			!strings.Contains(name, "L5R")
+	}
 	return strings.HasPrefix(name, "Compare") || strings.HasPrefix(name, "Sequential") ||
 strings.HasPrefix(name, "Conditions") || strings.HasPrefix(name, "Scale")
 }

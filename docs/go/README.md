@@ -714,13 +714,30 @@ The pointer check also accepts a fresh local such as `xs := []int{a, b}`.
 It can read `xs[i]` and write `xs[i] = v`. An index outside the slice
 causes the same panic in the source and the translation. The function
 cannot copy the slice or pass it to another function. It can pass an
-element.
+element and read `len(xs)`.
 
-The check covers the whole package. If any function uses `len`, `append`,
-`make` or a map, no pointer code in the package gets a certificate, even when
-that function is not a root. Functions without pointers keep their usual
-theorems. A function that passes the check can also miss its value theorem.
-For example, two indexed writes followed by a read get none
+The statement right after the unkeyed literal can be
+`xs = append(xs, v, w)`. The checker adds the number of new elements to
+the number in the literal, and proves that the sum fits in a signed 64-bit
+integer. This step needs no bound on the values of the elements.
+
+The value certificate can also cover a read such as `xs[i]` after this
+append. The literal and the append must be the only two bindings of `xs`.
+They must be consecutive in the same block. A branch can enclose both
+statements but cannot guard just the append. The elements can be constants,
+unchanged parameters or simple arithmetic on them. A call in an element
+or a later write can prevent that certificate. A function that reads such
+a slice by index can have at most four index checks in total.
+
+The check covers the whole package. If any function uses `make`, a map or
+another form of `append`, no pointer code in the package gets a certificate,
+even when that function is not a root. A loop can declare a fresh slice
+and append to it in the next statement on each iteration. It cannot grow
+a slice declared outside the loop. The check also excludes `len` of
+anything but a local slice that it accepts.
+A function that neither uses pointers nor calls code that does keeps its
+usual theorem. A function that passes the check can also miss its value
+theorem. For example, two indexed writes followed by a read get none
 ([#406](https://github.com/shihangw/tolean/issues/406)).
 
 Two loop forms can read and update fields or call methods:
@@ -774,10 +791,10 @@ The [decision record](../decisions/2026-12-04-go-compositional-links.md)
 lists the lemmas and the remaining admission limits.
 
 The shape enumerator checks every emitted certificate, including one that
-covers only a helper. Across 1,568 shapes, Lean accepts 726 complete
-certificate packages and rejects none. The admission rules have
-not changed, so chained indexes and the existing depth limits still
-receive explicit refusal reasons.
+covers only a helper. Of the 35 shapes for append, 20 get certificates
+that Lean accepts. The other 15 fall outside the rule above. The
+[plan](../plans/go-proofs.md#compositional-go-link-lemmas) records the
+results for the full set.
 
 The loop-step proof links each sequential branch before it opens the next
 statement. Successful arms join inside the encoded state, and a helper
