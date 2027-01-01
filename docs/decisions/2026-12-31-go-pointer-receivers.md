@@ -70,11 +70,14 @@ checks the corresponding body against the one that `Eval.program` gets from
 not yet run this check, so pointer code still gets no certificate.
 
 The checker accepts a narrower language than the pass. It needs one struct
-with distinct, nonblank `int` fields. It accepts straight-line bodies with no
-parameters except a named pointer receiver. An entry function returns one
+with distinct, nonblank `int` fields. It accepts straight-line bodies.
+Functions, constructors and methods may take `int`, `bool` and `string`
+arguments. The check matches each argument to the declared parameter in
+order. It rejects pointer parameters and variadic calls. A method must
+have a named pointer receiver. An entry function returns one
 `int`. A method returns one `int` or nothing. A constructor returns one
-unnamed pointer. The example `Add(n int)` above illustrates the pass, not a
-program this checker accepts.
+unnamed pointer. Calls can pass scalar variables, literals and field reads. The checker also
+accepts calls to functions and readers that return an integer.
 
 A local can start with `p := &T{}` or a call to a constructor. A constructor
 can return either of these expressions or its own fresh local. The checker

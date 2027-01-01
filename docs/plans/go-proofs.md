@@ -256,7 +256,9 @@ assumes 64-bit `int`. It does not prove termination. Pointer code still gets
 no certificate.
 
 The checker accepts one struct of nonblank `int` fields and straight-line
-bodies. The only parameter allowed is a named pointer receiver. An entry
+bodies. Parameters can have type `int`, `bool` or `string`. Methods also
+take a named pointer receiver. The checker rejects variadic calls and pointer
+parameters. The entry theorem requires related argument values. An entry
 function returns one `int`, and a constructor returns one fresh pointer.
 A method can return one `int` or nothing. A changing method can end in an
 explicit `return`. A resultless reader must fall through. The proof checks

@@ -5,7 +5,7 @@ import tolean.Go.Translate.Pointers
 carries a proof. The public Boolean only asks whether that proof exists.
 
 The check accepts one struct of integer fields and straight-line bodies with
-no arguments other than a pointer receiver. It rejects a declaration it cannot
+integer, Boolean and string arguments. It rejects a declaration it cannot
 classify. For each body, `code` builds a candidate in the owner form together
 with a `BasicCode` derivation. `output` compares that candidate with the body
 in `Eval.program (Pointers.lower decls)`. This checks the result, not the
@@ -31,11 +31,16 @@ private def sameList {α : Type} (same : (a b : α) → Check (a = b)) :
 
 -- Compare only syntax in the checked fragment. In particular, compare the spans
 -- that BasicCode shares between the two programs.
+mutual
+
 private def sameExpr : (a b : Expr) → Check (a = b)
   | .ident s x, .ident t y => do
     let ⟨h⟩ ← test (s = t ∧ x = y)
     return ⟨by rw [h.1, h.2]⟩
   | .lit s .int x, .lit t .int y => do
+    let ⟨h⟩ ← test (s = t ∧ x = y)
+    return ⟨by rw [h.1, h.2]⟩
+  | .lit s .string x, .lit t .string y => do
     let ⟨h⟩ ← test (s = t ∧ x = y)
     return ⟨by rw [h.1, h.2]⟩
   | .selector s e x, .selector t f y => do
@@ -47,25 +52,36 @@ private def sameExpr : (a b : Expr) → Check (a = b)
     let ⟨ha⟩ ← sameExpr a c
     let ⟨hb⟩ ← sameExpr b d
     return ⟨by rw [h.1, h.2, ha, hb]⟩
-  | .call s e [] false, .call t f [] false => do
+  | .call s e es false, .call t f fs false => do
     let ⟨h⟩ ← test (s = t)
     let ⟨he⟩ ← sameExpr e f
-    return ⟨by rw [h, he]⟩
+    let ⟨ha⟩ ← sameExprs es fs
+    return ⟨by rw [h, he, ha]⟩
   | .composite s (some e) [], .composite t (some f) [] => do
     let ⟨h⟩ ← test (s = t)
     let ⟨he⟩ ← sameExpr e f
     return ⟨by rw [h, he]⟩
   | _, _ => none
 
+private def sameExprs : (as bs : List Expr) → Check (as = bs)
+  | [], [] => some ⟨rfl⟩
+  | a :: as, b :: bs => do
+    let ⟨ha⟩ ← sameExpr a b
+    let ⟨hs⟩ ← sameExprs as bs
+    return ⟨by rw [ha, hs]⟩
+  | _, _ => none
+
+end
+
 private def sameStmt : (a b : Stmt) → Check (a = b)
   | .assign s op l r, .assign t op' l' r' => do
     let ⟨h⟩ ← test (s = t ∧ op = op')
-    let ⟨hl⟩ ← sameList sameExpr l l'
-    let ⟨hr⟩ ← sameList sameExpr r r'
+    let ⟨hl⟩ ← sameExprs l l'
+    let ⟨hr⟩ ← sameExprs r r'
     return ⟨by rw [h.1, h.2, hl, hr]⟩
   | .ret s es, .ret t fs => do
     let ⟨h⟩ ← test (s = t)
-    let ⟨he⟩ ← sameList sameExpr es fs
+    let ⟨he⟩ ← sameExprs es fs
     return ⟨by rw [h, he]⟩
   | _, _ => none
 
@@ -82,20 +98,26 @@ structure Shape where
   observes : List String := []
   makes : List String := []
   roots : List String := []
+  inputs : List (String × List Kind) := []
+  bools : List String := []
+
+/-- The receiver is separate from the ordinary arguments. -/
+def Shape.params (d : Shape) (g : String) : List Kind := (d.inputs.lookup g).getD []
 
 private def fieldKinds (xs : List String) : List (String × Kind) := xs.map (·, .int)
 private abbrev Shape.fs (d : Shape) := fieldKinds d.fields
 
 def Shape.sigs (d : Shape) : Sigs := {
   structs := fun t => if t = d.name then some d.fs else none
-  funcs := fun g => if g ∈ d.roots then some ([], [.int]) else none
-  makers := fun g => if g ∈ d.makes then some ([], d.name, d.fs) else none
+  names := fun x => if x ∈ d.bools then some .bool else none
+  funcs := fun g => if g ∈ d.roots then some (d.params g, [.int]) else none
+  makers := fun g => if g ∈ d.makes then some (d.params g, d.name, d.fs) else none
   lenders := fun t g => if t ≠ d.name then none else
-    if g ∈ d.updates then some (d.fs, [], []) else
-    if g ∈ d.changes then some (d.fs, [], [.int]) else none
+    if g ∈ d.updates then some (d.fs, d.params g, []) else
+    if g ∈ d.changes then some (d.fs, d.params g, [.int]) else none
   readers := fun t g => if t ≠ d.name then none else
-    if g ∈ d.reads then some (d.fs, [], [.int]) else
-    if g ∈ d.observes then some (d.fs, [], []) else none }
+    if g ∈ d.reads then some (d.fs, d.params g, [.int]) else
+    if g ∈ d.observes then some (d.fs, d.params g, []) else none }
 
 private def sameFields : (xs : List (String × Kind)) → (ys : List String) → Check (xs = fieldKinds ys)
   | [], [] => some ⟨rfl⟩
@@ -149,25 +171,86 @@ private def absent {α : Type} (v : Option α) : Check (v = none) :=
   | none => some ⟨rfl⟩
   | some _ => none
 
-private def value (d : Shape) (b : Mode) (K : String → Option Kind) :
-    (e : Expr) → Option {k : Kind // Basic (active d b) K e k ∧ Takes .int k}
+private def takes : (target actual : Kind) → Check (Takes target actual)
+  | .int, .int | .bool, .bool | .str, .str => some ⟨.inl rfl⟩
+  | .int, .const => some ⟨.inr (.inl ⟨rfl, rfl⟩)⟩
+  | _, _ => none
+
+private def Args (S : Sigs) (K : String → Option Kind) (es : List Expr) (ks as : List Kind) : Prop :=
+  es.length = ks.length ∧ as.length = ks.length ∧
+  (∀ i (h : i < es.length) (h' : i < as.length), Basic S K es[i] as[i]) ∧
+  ∀ i (h : i < ks.length) (h' : i < as.length), Takes ks[i] as[i]
+
+private theorem Args.cons {S : Sigs} {K : String → Option Kind} {es : List Expr} {ks as : List Kind}
+    {e : Expr} {k a : Kind} (tail : Args S K es ks as) (he : Basic S K e a) (ht : Takes k a) :
+    Args S K (e :: es) (k :: ks) (a :: as) := by
+  obtain ⟨h₁, h₂, h₃, h₄⟩ := tail
+  refine ⟨by simp [h₁], by simp [h₂], ?_, ?_⟩
+  · rintro (_ | i) h h'
+    · exact he
+    · exact h₃ i (Nat.lt_of_succ_lt_succ h) (Nat.lt_of_succ_lt_succ h')
+  · rintro (_ | i) h h'
+    · exact ht
+    · exact h₄ i (Nat.lt_of_succ_lt_succ h) (Nat.lt_of_succ_lt_succ h')
+
+mutual
+
+private def expression (d : Shape) (b : Mode) (K : String → Option Kind) :
+    (e : Expr) → Option {k : Kind // Basic (active d b) K e k}
+  | .ident _ x => do
+    match h : K x with
+    | some k =>
+      let ⟨hc⟩ ← test (k.copies = true)
+      return ⟨k, .var h hc⟩
+    | none =>
+      let ⟨hx⟩ ← test (x ∈ d.bools)
+      return ⟨.bool, .name (by simp [active, Shape.sigs, hx]) h⟩
   | .lit _ .int raw => do
     match h : Eval.intLit? raw with
     | some i =>
       let ⟨hi⟩ ← test (-2 ^ 63 ≤ i ∧ i < (2 : Int) ^ 63)
-      return ⟨.const, .int h hi, .inr (.inl ⟨rfl, rfl⟩)⟩
+      return ⟨.const, .int h hi⟩
+    | none => none
+  | .lit _ .string raw =>
+    match h : Eval.stringLit? raw with
+    | some _ => some ⟨.str, .str h⟩
     | none => none
   | .selector _ (.ident _ x) f => do
     let ⟨_, hp⟩ ← point d (K x)
     let ⟨hf⟩ ← intField d f
-    return ⟨.int, .pointField hp hf, .inl rfl⟩
-  | .call _ (.selector _ (.ident _ x) g) [] false => do
+    return ⟨.int, .pointField hp hf⟩
+  | .call _ (.selector _ (.ident _ x) g) es false => do
     let ⟨a, hp⟩ ← point d (K x)
     let ⟨hg⟩ ← test (g ∈ d.reads)
-    return ⟨.int, .reader (ks := []) (ks' := []) (T := d.name) (fs := d.fs)
-      (by simp [active, Shape.sigs, hg]) (callable ..) (.inl ⟨a, hp⟩) rfl rfl
-      (by intro i h; cases h) (by intro i h; cases h), .inl rfl⟩
+    let ⟨as, ha⟩ ← arguments d b K es (d.params g)
+    return ⟨.int, .reader (ks := d.params g) (ks' := as) (T := d.name) (fs := d.fs)
+      (by simp [active, Shape.sigs, hg]) (callable ..) (.inl ⟨a, hp⟩)
+      ha.1 ha.2.1 ha.2.2.1 ha.2.2.2⟩
+  | .call _ (.ident _ g) es false => do
+    let ⟨hg⟩ ← test (g ∈ d.roots)
+    let ⟨hk⟩ ← absent (K g)
+    let ⟨as, ha⟩ ← arguments d b K es (d.params g)
+    return ⟨.int, .call (ks := d.params g) (ks' := as) (by simp [active, Shape.sigs, hg])
+      (callable ..) hk ha.1 ha.2.1 ha.2.2.1 ha.2.2.2⟩
   | _ => none
+
+private def arguments (d : Shape) (b : Mode) (K : String → Option Kind) :
+    (es : List Expr) → (ks : List Kind) → Option {as : List Kind // Args (active d b) K es ks as}
+  | [], [] => some ⟨[], rfl, rfl, (by intro i h; cases h), (by intro i h; cases h)⟩
+  | e :: es, k :: ks => do
+    let ⟨a, he⟩ ← expression d b K e
+    let ⟨ht⟩ ← takes k a
+    let ⟨as, ha⟩ ← arguments d b K es ks
+    return ⟨a :: as, ha.cons he ht⟩
+  | _, _ => none
+
+end
+
+private def value (d : Shape) (b : Mode) (K : String → Option Kind) (e : Expr) :
+    Option {k : Kind // Basic (active d b) K e k ∧ Takes .int k} := do
+  let ⟨k, he⟩ ← expression d b K e
+  let ⟨ht⟩ ← takes .int k
+  return ⟨k, he, ht⟩
 
 private def fresh (d : Shape) (b : Mode) (K : String → Option Kind) :
     (e : Expr) → Option {v : Expr // MakesStruct (active d b) K v e d.name d.fs}
@@ -177,23 +260,24 @@ private def fresh (d : Shape) (b : Mode) (K : String → Option Kind) :
       subst n
       exact .lit (.keyed (ks' := []) (by simp [active, Shape.sigs]) .nil .nil rfl rfl
         (by intro i h; cases h) (by intro i h; cases h))⟩
-  | .call s (.ident t g) [] false => do
+  | .call s (.ident t g) es false => do
     let ⟨hg⟩ ← test (g ∈ d.makes)
     let ⟨hk⟩ ← absent (K g)
-    return ⟨.call s (.ident t g) [] false, .call (as := []) (as' := [])
-      (by simp [active, Shape.sigs, hg]) (callable ..) hk rfl rfl
-      (by intro i h; cases h) (by intro i h; cases h)⟩
+    let ⟨as, ha⟩ ← arguments d b K es (d.params g)
+    return ⟨.call s (.ident t g) es false, .call (as := d.params g) (as' := as)
+      (by simp [active, Shape.sigs, hg]) (callable ..) hk ha.1 ha.2.1 ha.2.2.1 ha.2.2.2⟩
   | _ => none
 
-private def lender (d : Shape) (b : Mode) (Γ : Ctx) (s t u : Span) (x g : String) (rs : List Kind)
-    (hg : d.sigs.lenders d.name g = some (d.fs, [], rs)) :
+private def lender (d : Shape) (b : Mode) (Γ : Ctx) (s t u : Span) (x g : String) (es : List Expr) (rs : List Kind)
+    (hg : d.sigs.lenders d.name g = some (d.fs, d.params g, rs)) :
     Check (ChangingCall (active d b) (Γ.flatten.lookup ·)
-      (.call s (.selector t (.ident u x) g) [] false) [x] rs) := do
+      (.call s (.selector t (.ident u x) g) es false) [x] rs) := do
   let ⟨a, hp⟩ ← point d (Γ.flatten.lookup x)
   let ⟨hw⟩ ← writable a
   let ⟨hx⟩ ← test (x ≠ "_")
-  return ⟨.lender ⟨s, t, u, g, d.name, [], d.fs, [], [], rfl, hg, callable ..,
-    .inl ⟨a, hp, hw⟩, hx, rfl, rfl, (by intro i h; cases h), (by intro i h; cases h)⟩⟩
+  let ⟨as, ha⟩ ← arguments d b (Γ.flatten.lookup ·) es (d.params g)
+  return ⟨.lender ⟨s, t, u, g, d.name, es, d.fs, d.params g, as, rfl, hg, callable ..,
+    .inl ⟨a, hp, hw⟩, hx, ha⟩⟩
 
 /-! ### The statement relation -/
 
@@ -273,10 +357,10 @@ private def one (p : Program) (q : Eval.Program) (d : Shape) (b : Mode) (Γ : Ct
     let ⟨v, hv⟩ ← fresh d b (Γ.flatten.lookup ·) e
     return ⟨(.assign s ":=" [.ident t x] [v], Γ.declare x (.point d.name d.fs .made)),
       .definePoint hx.1 ⟨hx.2, rfl⟩ hn hv⟩
-  | .expr s (.call sc (.selector t (.ident u x) g) [] false) => do
+  | .expr s (.call sc (.selector t (.ident u x) g) es false) => do
     let ⟨hg⟩ ← test (g ∈ d.updates)
-    let ⟨hc⟩ ← lender d b Γ sc t u x g [] (by simp [Shape.sigs, hg])
-    return ⟨(.assign s "=" [.ident s x] [.call sc (.selector t (.ident u x) g) [] false], Γ),
+    let ⟨hc⟩ ← lender d b Γ sc t u x g es [] (by simp [Shape.sigs, hg])
+    return ⟨(.assign s "=" [.ident s x] [.call sc (.selector t (.ident u x) g) es false], Γ),
       .exprCall (s := s) hc⟩
   | _ => none
 
@@ -288,9 +372,9 @@ private def code (p : Program) (q : Eval.Program) (d : Shape) (b : Mode) :
     let ⟨vs, h⟩ ← atEnd p q d Γ s b es
     return ⟨([.ret s vs], Γ), .cons h .nil⟩
   | Γ, .assign s "=" [.selector sl (.ident sx y) f]
-      [.call sc (.selector t (.ident u x) g) [] false] :: ss => do
+      [.call sc (.selector t (.ident u x) g) es false] :: ss => do
     let ⟨hg⟩ ← test (g ∈ d.changes ∧ g ∉ d.updates)
-    let ⟨hc⟩ ← lender d b Γ sc t u x g [.int] (by simp [Shape.sigs, hg.1, hg.2])
+    let ⟨hc⟩ ← lender d b Γ sc t u x g es [.int] (by simp [Shape.sigs, hg.1, hg.2])
     let ⟨a, hp⟩ ← point d (Γ.flatten.lookup y)
     let ⟨hw⟩ ← writable a
     let ⟨hn⟩ ← distinctFields d
@@ -302,7 +386,7 @@ private def code (p : Program) (q : Eval.Program) (d : Shape) (b : Mode) :
       rcases hr with ⟨_, _, hz, hzr, hzx, hrx⟩
       simp [Sigs.Hides, active, Ne.symm hz, hzr, hzx, hrx]
     let ⟨(os, Δ), h⟩ ← code p q d b (Γ.hide [r,z]) ss
-    let call := Expr.call sc (.selector t (.ident u x) g) [] false
+    let call := Expr.call sc (.selector t (.ident u x) g) es false
     return ⟨(.assign s ":=" [.ident s r, .ident s z] [call] ::
       .assign s "=" [.ident s x] [.ident s z] ::
       .assign s "=" [.selector sl (.ident sx y) f] [.ident s r] :: os, Δ),
@@ -341,12 +425,45 @@ private def intResult (p : Program) : (ps : List Param) →
     | _ => none
   | _ => none
 
-private def receiver (p : Program) (d : Shape) : (ps : List Param) →
-    Option {x : Param // ps = [x] ∧ typeOf p x.2 = some (.ptr (.named d.name)) ∧ x.1 ≠ "_" ∧ x.1 ≠ ""}
-  | [(x, e)] => do
+private def scalarType (p : Program) : (e : Expr) → (k : Kind) →
+    Check (∃ t, typeOf p e = some t ∧ Holds p k t)
+  | e, .int => do
+    match typeOf p e with
+    | some (.num n true w) =>
+      let ⟨hn⟩ ← test (n = "int" ∧ w = 64)
+      return ⟨⟨_, rfl, by rw [hn.1, hn.2]; exact ⟨"int", rfl⟩⟩⟩
+    | _ => none
+  | e, .bool =>
+    match typeOf p e with
+    | some .bool => some ⟨⟨_, rfl, rfl⟩⟩
+    | _ => none
+  | e, .str =>
+    match typeOf p e with
+    | some .string => some ⟨⟨_, rfl, rfl⟩⟩
+    | _ => none
+  | _, _ => none
+
+private def parameters (p : Program) : (ps : List Param) → (ks : List Kind) → Check (BasicParams p ps ks)
+  | [], [] => some ⟨.nil⟩
+  | (x, e) :: ps, k :: ks => do
+    let ⟨ht⟩ ← scalarType p e k
+    let ⟨hp⟩ ← parameters p ps ks
+    let ⟨hx⟩ ← test (x ≠ "")
+    return ⟨by
+      obtain ⟨t, h, hk⟩ := ht
+      by_cases hb : x = "_"
+      · subst x; exact .blank h hk hp
+      · exact .cons hb hx h hk hp⟩
+  | _, _ => none
+
+private def receiver (p : Program) (d : Shape) (g : String) : (ps : List Param) →
+    Option {x : Param // ps = x :: ps.tail ∧ typeOf p x.2 = some (.ptr (.named d.name)) ∧
+      x.1 ≠ "_" ∧ x.1 ≠ "" ∧ BasicParams p ps.tail (d.params g)}
+  | (x, e) :: ps => do
     let ⟨h⟩ ← pointerType d.name (typeOf p e)
     let ⟨hx⟩ ← test (x ≠ "_" ∧ x ≠ "")
-    return ⟨(x, e), rfl, h, hx⟩
+    let ⟨hp⟩ ← parameters p ps (d.params g)
+    return ⟨(x, e), rfl, h, hx.1, hx.2, hp⟩
   | _ => none
 
 private def empty {α : Type} : (xs : List α) → Check (xs = [])
@@ -380,80 +497,83 @@ private def lent (d : Shape) (Γ : Ctx) (r : String) :
   | _ => none
 
 private def update (p : Program) (q : Eval.Program) (d : Shape) (g : String) :
-    Check (BasicLender p q d.sigs d.name g d.fs [] []) := do
+    Check (BasicLender p q d.sigs d.name g d.fs (d.params g) []) := do
   let ⟨fn, h₁, h₂, h₃, hm, hv⟩ ← methodInfo p q d g
-  let ⟨(r, te), hp, ht, hx, hy⟩ ← receiver p d fn.params
+  let ⟨(r, te), hp, ht, hx, hy, hps⟩ ← receiver p d g fn.params
   let ⟨hr⟩ ← empty fn.results
-  let ⟨(os, Δ), hc⟩ ← code p q d (.update r) [[(r, .point d.name d.fs .lent)], []] fn.body
+  let ⟨(os, Δ), hc⟩ ← code p q d (.update r)
+    (paramCtx [[(r, .point d.name d.fs .lent)], []] fn.params.tail (d.params g)) fn.body
   match finalReturn fn.body with
   | some ⟨he⟩ =>
     let ⟨ho⟩ ← output q (Eval.methodName d.name g) (fn.params.map (·.1)) os
     return ⟨by
       obtain ⟨sp, ho⟩ := ho
-      exact ⟨h₁, h₂, h₃, fn, r, te, [], os, [], [], [], sp, Δ, hm, hp, ht, hx, hy,
+      exact ⟨h₁, h₂, h₃, fn, r, te, fn.params.tail, os, [], [], [], sp, Δ, hm, hp, ht, hx, hy,
         hr.symm ▸ .nil, by rw [List.append_nil]; exact ho, .inl ⟨.inr he, rfl⟩, hv,
-        hr.symm ▸ .nil, .nil, fun _ _ => rfl, hc⟩⟩
+        hr.symm ▸ .nil, hps, fun _ _ => rfl, hc⟩⟩
   | none =>
     let last := [Stmt.ret default [.ident default r]]
     let ⟨ho⟩ ← output q (Eval.methodName d.name g) (fn.params.map (·.1)) (os ++ last)
     let ⟨hl⟩ ← lent d Δ r
     return ⟨by
       obtain ⟨sp, ho⟩ := ho
-      exact ⟨h₁, h₂, h₃, fn, r, te, [], os, last, [], [], sp, Δ, hm, hp, ht, hx, hy,
+      exact ⟨h₁, h₂, h₃, fn, r, te, fn.params.tail, os, last, [], [], sp, Δ, hm, hp, ht, hx, hy,
         hr.symm ▸ .nil, ho, .inr ⟨rfl, ⟨default, default, rfl⟩, hl⟩, hv,
-        hr.symm ▸ .nil, .nil, fun _ _ => rfl, hc⟩⟩
+        hr.symm ▸ .nil, hps, fun _ _ => rfl, hc⟩⟩
 
 private def change (p : Program) (q : Eval.Program) (d : Shape) (g : String) :
-    Check (BasicLender p q d.sigs d.name g d.fs [] [.int]) := do
+    Check (BasicLender p q d.sigs d.name g d.fs (d.params g) [.int]) := do
   let ⟨fn, h₁, h₂, h₃, hm, hv⟩ ← methodInfo p q d g
-  let ⟨(r, te), hp, ht, hx, hy⟩ ← receiver p d fn.params
+  let ⟨(r, te), hp, ht, hx, hy, hps⟩ ← receiver p d g fn.params
   let ⟨hr, hi⟩ ← intResult p fn.results
   guard (Pointers.returns fn.body)
-  let ⟨(os, Δ), hc⟩ ← code p q d (.change r) [[(r, .point d.name d.fs .lent)], []] fn.body
+  let ⟨(os, Δ), hc⟩ ← code p q d (.change r)
+    (paramCtx [[(r, .point d.name d.fs .lent)], []] fn.params.tail (d.params g)) fn.body
   let ⟨ho⟩ ← output q (Eval.methodName d.name g) (fn.params.map (·.1)) os
   return ⟨by
     obtain ⟨sp, ho⟩ := ho
-    exact ⟨h₁, h₂, h₃, fn, r, te, [], os, [], [], _, sp, Δ, hm, hp, ht, hx, hy,
+    exact ⟨h₁, h₂, h₃, fn, r, te, fn.params.tail, os, [], [], _, sp, Δ, hm, hp, ht, hx, hy,
       hr, by rw [List.append_nil]; exact ho, .inl ⟨.inl (by simp), rfl⟩, hv,
-      hi, .nil, fun _ _ => rfl, hc⟩⟩
+      hi, hps, fun _ _ => rfl, hc⟩⟩
 
 private def read (p : Program) (q : Eval.Program) (d : Shape) (g : String) :
-    Check (BasicReader p q d.sigs d.name g d.fs [] [.int]) := do
+    Check (BasicReader p q d.sigs d.name g d.fs (d.params g) [.int]) := do
   let ⟨fn, h₁, h₂, h₃, hm, hv⟩ ← methodInfo p q d g
-  let ⟨(r, te), hp, ht, hx, hy⟩ ← receiver p d fn.params
+  let ⟨(r, te), hp, ht, hx, hy, hps⟩ ← receiver p d g fn.params
   let ⟨hr, hi⟩ ← intResult p fn.results
   guard (Pointers.returns fn.body)
-  let ⟨(os, Δ), hc⟩ ← code p q d .plain [[(r, .point d.name d.fs .read)], []] fn.body
+  let ⟨(os, Δ), hc⟩ ← code p q d .plain
+    (paramCtx [[(r, .point d.name d.fs .read)], []] fn.params.tail (d.params g)) fn.body
   let ⟨ho⟩ ← output q (Eval.methodName d.name g) (fn.params.map (·.1)) os
   return ⟨by
     obtain ⟨sp, ho⟩ := ho
-    exact ⟨h₁, h₂, h₃, fn, r, te, [], os, [], _, sp, Δ, hm, hp, ht, hx, hy,
-      hr, ho, hv, hi, .nil, fun _ _ => rfl, hc⟩⟩
+    exact ⟨h₁, h₂, h₃, fn, r, te, fn.params.tail, os, [], _, sp, Δ, hm, hp, ht, hx, hy,
+      hr, ho, hv, hi, hps, fun _ _ => rfl, hc⟩⟩
 
 private def observe (p : Program) (q : Eval.Program) (d : Shape) (g : String) :
-    Check (BasicReader p q d.sigs d.name g d.fs [] []) := do
+    Check (BasicReader p q d.sigs d.name g d.fs (d.params g) []) := do
   let ⟨fn, h₁, h₂, h₃, hm, hv⟩ ← methodInfo p q d g
-  let ⟨(r, te), hp, ht, hx, hy⟩ ← receiver p d fn.params
+  let ⟨(r, te), hp, ht, hx, hy, hps⟩ ← receiver p d g fn.params
   let ⟨hr⟩ ← empty fn.results
-  let ⟨(os, Δ), hc⟩ ← code p q d .observe [[(r, .point d.name d.fs .read)], []] fn.body
+  let ⟨(os, Δ), hc⟩ ← code p q d .observe
+    (paramCtx [[(r, .point d.name d.fs .read)], []] fn.params.tail (d.params g)) fn.body
   let ⟨ho⟩ ← output q (Eval.methodName d.name g) (fn.params.map (·.1)) os
   return ⟨by
     obtain ⟨sp, ho⟩ := ho
-    exact ⟨h₁, h₂, h₃, fn, r, te, [], os, [], [], sp, Δ, hm, hp, ht, hx, hy,
-      hr.symm ▸ .nil, ho, hv, hr.symm ▸ .nil, .nil, fun _ _ => rfl, hc⟩⟩
+    exact ⟨h₁, h₂, h₃, fn, r, te, fn.params.tail, os, [], [], sp, Δ, hm, hp, ht, hx, hy,
+      hr.symm ▸ .nil, ho, hv, hr.symm ▸ .nil, hps, fun _ _ => rfl, hc⟩⟩
 
 private def functionInfo (p : Program) (q : Eval.Program) (g : String) :
     Option {fn : Func // Eval.builtin q g = none ∧ Eval.stateNames q g = [] ∧
-      p.globals.lookup g = none ∧ p.funcs.lookup g = some fn ∧ fn.variadic = false ∧ fn.params = []} := do
+      p.globals.lookup g = none ∧ p.funcs.lookup g = some fn ∧ fn.variadic = false} := do
   let ⟨hb⟩ ← absent (Eval.builtin q g)
   let ⟨hs⟩ ← empty (Eval.stateNames q g)
   let ⟨hg⟩ ← absent (p.globals.lookup g)
   match p.funcs.lookup g with
   | some fn =>
     let ⟨hv⟩ ← test (fn.variadic = false)
-    let ⟨hp⟩ ← empty fn.params
     guard (Pointers.returns fn.body)
-    return ⟨fn, hb, hs, hg, rfl, hv, hp⟩
+    return ⟨fn, hb, hs, hg, rfl, hv⟩
   | _ => none
 
 private def makerResult (p : Program) (d : Shape) : (ps : List Param) →
@@ -465,31 +585,33 @@ private def makerResult (p : Program) (d : Shape) : (ps : List Param) →
   | _ => none
 
 private def maker (p : Program) (q : Eval.Program) (d : Shape) (g : String) :
-    Check (BasicMaker p q d.sigs g [] d.name d.fs) := do
-  let ⟨fn, hb, hs, hg, hf, hv, hp⟩ ← functionInfo p q g
+    Check (BasicMaker p q d.sigs g (d.params g) d.name d.fs) := do
+  let ⟨fn, hb, hs, hg, hf, hv⟩ ← functionInfo p q g
+  let ⟨hp⟩ ← parameters p fn.params (d.params g)
   let ⟨hr⟩ ← makerResult p d fn.results
-  let ⟨(os, Δ), hc⟩ ← code p q d .maker [[], []] fn.body
+  let ⟨(os, Δ), hc⟩ ← code p q d .maker (paramCtx [[], []] fn.params (d.params g)) fn.body
   let ⟨ho⟩ ← output q g (fn.params.map (·.1)) os
   return ⟨by
     obtain ⟨sp, ho⟩ := ho
     obtain ⟨te, he, ht⟩ := hr
-    exact ⟨hb, hs, hg, fn, te, os, sp, Δ, hf, he, ht, ho, hv, hp.symm ▸ .nil,
-      fun _ _ => rfl, by rw [hp]; exact hc⟩⟩
+    exact ⟨hb, hs, hg, fn, te, os, sp, Δ, hf, he, ht, ho, hv, hp,
+      fun _ _ => rfl, hc⟩⟩
 
 private theorem identType (p : Program) (x : String) (s : Span) :
     typeOf p (.ident s x) = typeOf p (.ident default x) := rfl
 
 private def root (p : Program) (q : Eval.Program) (d : Shape) (g : String) :
-    Check (BasicFunc p q d.sigs g [] [.int]) := do
-  let ⟨fn, hb, hs, hg, hf, hv, hp⟩ ← functionInfo p q g
+    Check (BasicFunc p q d.sigs g (d.params g) [.int]) := do
+  let ⟨fn, hb, hs, hg, hf, hv⟩ ← functionInfo p q g
+  let ⟨hp⟩ ← parameters p fn.params (d.params g)
   let ⟨ht⟩ ← absent (typeOf p (.ident default g))
   let ⟨hr, hi⟩ ← intResult p fn.results
-  let ⟨(os, Δ), hc⟩ ← code p q d .plain [[], []] fn.body
+  let ⟨(os, Δ), hc⟩ ← code p q d .plain (paramCtx [[], []] fn.params (d.params g)) fn.body
   let ⟨ho⟩ ← output q g (fn.params.map (·.1)) os
   return ⟨by
     obtain ⟨sp, ho⟩ := ho
     exact ⟨hb, hs, hg, fun s => (identType p g s).trans ht, fn, hf, os, [], _, sp, Δ, hr, ho, hv,
-      hi, by simp, hp.symm ▸ .nil, fun _ _ => rfl, by rw [hp]; exact hc⟩⟩
+      hi, by simp, hp, fun _ _ => rfl, hc⟩⟩
 
 /-! ### Checking the whole package -/
 
@@ -533,14 +655,27 @@ private def every {P : String → Prop} (check : (x : String) → Check (P x)) :
       · exact h
       · exact hs y hy⟩
 
+private def inputKind : Param → Option Kind
+  | (_, .ident _ "int") => some .int
+  | (_, .ident _ "bool") => some .bool
+  | (_, .ident _ "string") => some .str
+  | _ => none
+
+private def withParams (d : Shape) (g : String) (ps : List Field) : Option Shape := do
+  let ks ← (ps.flatMap paramsOf).mapM inputKind
+  return { d with inputs := (g, ks) :: d.inputs }
+
 /-- Infer a role for every declaration. A method that changes its receiver
 has one extra result after lowering. We still check its entire body below. -/
 private def classify (q : Eval.Program) (d : Shape) : Decl → Option Shape
   | .gen (.mk _ "type" [.type _ t (.structType ..) false]) =>
     if t = d.name then some d else none
-  | .func _ none g [] (some [.mk _ [] (.star ..) _]) _ => some { d with makes := g :: d.makes }
-  | .func _ none g [] (some [.mk _ [] (.ident _ "int") _]) _ => some { d with roots := g :: d.roots }
-  | .func _ (some [.mk _ [_] (.star _ (.ident _ t)) _]) g [] results _ => do
+  | .func _ none g ps (some [.mk _ [] (.star ..) _]) _ =>
+    withParams { d with makes := g :: d.makes } g ps
+  | .func _ none g ps (some [.mk _ [] (.ident _ "int") _]) _ =>
+    withParams { d with roots := g :: d.roots } g ps
+  | .func _ (some [.mk _ [_] (.star _ (.ident _ t)) _]) g ps results _ => do
+    let d ← withParams d g ps
     guard (t = d.name)
     let n ← q.arities.lookup (Eval.methodName t g)
     match results, n with
@@ -556,7 +691,8 @@ def infer (decls : List Decl) : Option Shape := do
   let q := Eval.program (Pointers.lower decls)
   let [(t, fs)] := q.structs | none
   guard (fs.all fun f => f.1 != "_")
-  let d ← decls.foldlM (classify q) ({ name := t, fields := fs.map (·.1) } : Shape)
+  let bools := ["true", "false"].filter fun x => !(program {} decls).names.contains x && !q.names.contains x
+  let d ← decls.foldlM (classify q) ({ name := t, fields := fs.map (·.1), bools } : Shape)
   guard (!(d.updates ++ d.changes ++ d.reads ++ d.observes ++ d.makes).isEmpty)
   return d
 
@@ -567,9 +703,21 @@ private theorem startEmpty (p : Program) (hv : p.vars = []) (hi : p.inits = []) 
   subst_vars
   rfl
 
+private def boolName (p : Program) (q : Eval.Program) (d : Shape) (x : String) :
+    Check (x ≠ "_" ∧ BasicName p q d.sigs.start x .bool) := do
+  let ⟨h⟩ ← test (x ≠ "_" ∧ (x = "true" ∨ x = "false") ∧ p.names.contains x = false ∧ q.names.contains x = false)
+  let ⟨hc⟩ ← absent (p.consts.lookup x)
+  let ⟨hc'⟩ ← absent (q.consts.lookup x)
+  let ⟨hg⟩ ← absent (p.globals.lookup x)
+  return ⟨by
+    refine ⟨h.1, ?_⟩
+    rcases h.2.1 with hx | hx
+    · exact .bool (d := true) hx h.2.2.1 h.2.2.2 hc hc' hg
+    · exact .bool (d := false) hx h.2.2.1 h.2.2.2 hc hc' hg⟩
+
 private def Valid (p : Program) (q : Eval.Program) (d : Shape) : Prop :=
   (∀ f, CallsAgree p q d.sigs f) ∧ start p 0 [] = some (.ok p, []) ∧
-  ∀ g ∈ d.roots, BasicFunc p q d.sigs g [] [.int]
+  ∀ g ∈ d.roots, BasicFunc p q d.sigs g (d.params g) [.int]
 
 private def verify (decls : List Decl) (d : Shape) :
     Check (Valid (program {} decls) (Eval.program (Pointers.lower decls)) d) := do
@@ -577,6 +725,7 @@ private def verify (decls : List Decl) (d : Shape) :
   let q := Eval.program (Pointers.lower decls)
   let ⟨hv⟩ ← empty p.vars
   let ⟨hi⟩ ← empty p.inits
+  let ⟨hb⟩ ← every (boolName p q d) d.bools
   let ⟨hs⟩ ← structInfo p q d
   let ⟨hu⟩ ← every (update p q d) d.updates
   let ⟨hc⟩ ← every (change p q d) d.changes
@@ -590,7 +739,10 @@ private def verify (decls : List Decl) (d : Shape) :
     · intro a h; cases h
     · intro x y r u h; cases h
     · intro r h; cases h
-    · intro x k h; cases h
+    · intro x k h
+      simp [Shape.sigs] at h
+      obtain ⟨hx, rfl⟩ := h
+      exact hb x hx
     · intro x i h; cases h
     · exact hs
     · intro h; cases h
@@ -656,15 +808,17 @@ theorem lower_agrees {decls : List Decl} (h : check decls = true) :
 /-- A checked entry point needs no additional hypotheses about the bodies,
 the initial store or the relationship between the programs. -/
 theorem run_lower_agrees {decls : List Decl} (h : check decls = true)
-    {d : Shape} (hd : infer decls = some d) {g : String} (hg : g ∈ d.roots) (f : Nat) :
-    ∃ n, match applyFunc (Eval.program (Pointers.lower decls)) f g [] with
-      | some (.ok v) => ∃ us m, run (program {} decls) n g [] = some (.ok us, m) ∧
+    {d : Shape} (hd : infer decls = some d) {g : String} (hg : g ∈ d.roots)
+    {vs : List Eval.Val} {ws : List TVal}
+    (args : Vals (program {} decls) (fun _ => False) [] (d.params g) vs ws) (f : Nat) :
+    ∃ n, match applyFunc (Eval.program (Pointers.lower decls)) f g vs with
+      | some (.ok v) => ∃ us m, run (program {} decls) n g ws = some (.ok us, m) ∧
           Returns (program {} decls) (fun _ => False) [.int] m v us
-      | some (.error v) => ∃ e m, run (program {} decls) n g [] = some (.error e, m) ∧ v = .panic e
+      | some (.error v) => ∃ e m, run (program {} decls) n g ws = some (.error e, m) ∧ v = .panic e
       | none => True := by
   simp only [check, hd] at h
   obtain ⟨⟨calls, hs, hf⟩, _⟩ := Option.isSome_iff_exists.mp h
   exact run_agrees calls hs (by simp [Shape.sigs, hg]) (hf g hg) (ss := [])
-    ⟨rfl, .nil, by intro x k hk; cases hk⟩ (vs := []) .nil f
+    ⟨rfl, .nil, by intro x k hk; cases hk⟩ (vs := vs) args f
 
 end tolean.Go.Run.PointerPass

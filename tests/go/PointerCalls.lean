@@ -150,4 +150,27 @@ example : PointerPass.check (.gen (.mk s "var" [.value s ["v"] (some intTy) []])
 -- A bare return in a reader is not a normal exit in the value interpreter.
 example : PointerPass.check (method "Early" [.ret s []] :: decls) = false := by decide +kernel
 
+
+-- Pass three different scalar kinds through an entry point, a constructor and a method.
+private def scalarParams : List Field :=
+  [.mk s ["n"] intTy none, .mk s ["ok"] (.ident s "bool") none, .mk s ["msg"] (.ident s "string") none]
+private def scalarArgs : List Expr := [.ident s "n", .ident s "ok", .ident s "msg"]
+private def intResults : Option (List Field) := some [.mk s [] intTy none]
+private def setN : Stmt := .assign s "=" [field] [.ident s "n"]
+private def withInputs : List Decl := [
+  .func s (some recv) "Set" scalarParams none (.block s [setN]),
+  .func s none "Init" scalarParams (some [.mk s [] ptr none]) (.block s
+    [localPtr, .expr s (.call s (.selector s (.ident s "p") "Set") scalarArgs false), .ret s [.ident s "p"]]),
+  .func s none "Count" scalarParams intResults (.block s
+    [.assign s ":=" [.ident s "p"] [.call s (.ident s "Init") scalarArgs false], .ret s [pf]])]
+
+example : PointerPass.check (withInputs ++ decls) = true := by decide +kernel
+example : PointerPass.check (.func s none "Run" [] intResults (.block s [.ret s
+    [.call s (.ident s "Count") [.lit s .int "4", .ident s "true", .lit s .string "\"ok\""] false]]) ::
+    withInputs ++ decls) = true := by decide +kernel
+
+-- A pointer parameter may alias its caller. The check cannot treat it as a value.
+example : PointerPass.check (.func s none "Read" recv intResults (.block s [get]) :: decls) = false := by
+  decide +kernel
+
 end tolean.Go.Run.PointerExamples
