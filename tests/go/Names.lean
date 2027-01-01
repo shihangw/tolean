@@ -87,3 +87,19 @@ private def depth (functions : Nat) : Option String :=
 -- A struct with no method has no such place, so its fields stay as they were.
 #guard writes (output "type S struct{ Sum int }\nfunc F() int { s := S{}; return s.Sum }" ["F"])
   "\n  Sum : Int := 0"
+
+/-! A method is in the namespace of its struct too. One named like a type or a
+value of Lean, or like a declaration of the package, is `protected`, and so is
+not read in place of it there. -/
+
+private def methods : String := output
+  "type S struct{ x int }\nfunc h() int { return 1 }\nfunc (s S) Int() int { return s.x }\nfunc (s S) h() int { return 2 }\nfunc (s S) get() int { return s.Int() + s.h() + h() }\nfunc F() int { return S{x: 2}.get() }" ["F"]
+
+#guard writes methods "protected def S.Int (s : S) : Int :="
+#guard writes methods "protected def S.h (s : S) : Int :="
+#guard writes methods "\ndef S.get (s : S) : Int :="
+
+-- A method of an interface is a field of its structure, which hides a type in
+-- the lines after it.
+#guard writes (output "import \"context\"\ntype I interface {\n  Int(ctx context.Context, n int) (int, error)\n}\nfunc F(ctx context.Context, i I, a int) (int, error) {\n  x, err := i.Int(ctx, a)\n  return x, err\n}" ["F"])
+  "Int : Go.Context → _root_.Int → StateM State (_root_.Int × Go.error)"

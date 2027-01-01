@@ -519,6 +519,20 @@ def outputNames : List String :=
   ["true", "false", "none", "some", "default", "pure", "decide", "Go", "Int", "Bool", "String",
     "UInt8", "List", "Vector", "Sum", "Id", "Except", "ExceptT", "StateM", "Unit"]
 
+/-- A field or a method is in the namespace of its struct, and so is each
+method. One with the name of a Lean type or value that the output uses, such
+as `Int`, or of a declaration of the package would capture that name there.
+The output declares it `protected`, so that only `x.Int` and `T.Int` name it. -/
+def captures (pkg : Pkg) (name : String) : Bool :=
+  outputNames.contains name || pkg.types.any (·.name == name) ||
+    pkg.funcs.any (·.name == name) || pkg.values.any (·.name == name)
+
+/-- `protected ` when `f` is a method whose name would capture another. -/
+def methodMark (pkg : Pkg) (f : FuncDef) : String :=
+  match f.recv with
+  | some (_, t) => if captures pkg (f.name.drop (t.length + 1)).toString then "protected " else ""
+  | none => ""
+
 /-- The Lean name `lt` of the type `t`. A type of the package named `Int` cannot
 hide the basic type. -/
 def rootName (t : Ty) (lt : String) : String :=
@@ -2424,15 +2438,11 @@ def transType (td : TypeDef) : TM String := do
       match ← underlying t with
       | .int | .bool | .string | .byte => pure ()
       | _ => basic := false
-      -- A method `T.M` is in the namespace of `T`, where a field with the name
-      -- of a Lean type or value, such as `Int`, or of a declaration of the
-      -- package, such as `T` itself, would capture it. A protected field is
-      -- read only as `x.Int`.
+      -- A method is in the namespace of its struct, where the field would
+      -- capture the name (`captures`).
       let pkg := (← get).pkg
       let method := pkg.funcs.any fun f => f.recv.any (·.2 == td.name)
-      let captures := outputNames.contains fname || pkg.types.any (·.name == fname) ||
-        pkg.funcs.any (·.name == fname) || pkg.values.any (·.name == fname)
-      let mark := if method && captures then "protected " else ""
+      let mark := if method && captures pkg fname then "protected " else ""
       lines := lines ++ [s!"  {mark}{leanName fname} : {lt} := {← zeroOf t}"]
     modify fun s => { s with hidden := [] }
     return "\n".intercalate lines ++
@@ -2445,9 +2455,14 @@ def transType (td : TypeDef) : TM String := do
       if tolean.IR.structureNames.contains m then
         fail td.type.span s!"an interface method cannot have the name '{m}', which Lean declares for every structure; choose another name"
       let some (params, results) ← ifaceMethod td.name m | fail td.type.span s!"no method {m}"
+      -- A method is a field here, which hides a type with its name in its own
+      -- line and in the lines after it.
+      modify fun s => { s with hidden := m :: s.hidden }
       let ps ← params.mapM leanType
       let r ← leanType (resultTy results)
-      lines := lines ++ [s!"  {leanName m} : {String.join (ps.map (· ++ " → "))}StateM {stateVar} {r}"]
+      let stateM ← outside "StateM" "StateM"
+      lines := lines ++ [s!"  {leanName m} : {String.join (ps.map (· ++ " → "))}{stateM} {stateVar} {r}"]
+    modify fun s => { s with hidden := [] }
     return "\n".intercalate lines
   | other =>
     let t ← resolveType other
@@ -2567,7 +2582,7 @@ def transFunc (f : FuncDef) : TM String := do
     | none => leanName f.name
   let aux := (← get).aux
   modify fun s => { s with aux := #[], locals := [] }
-  let defText := s!"def {name} {sigma}{" ".intercalate params.toList} : {monad} := {open_}\n" ++
+  let defText := s!"{methodMark (← get).pkg f}def {name} {sigma}{" ".intercalate params.toList} : {monad} := {open_}\n" ++
     "\n".intercalate (rebinds ++ lines)
   return "\n\n".intercalate (aux.toList ++ [defText])
 
@@ -2851,7 +2866,7 @@ def translatePkg (pkg : Pkg) (cfg : Config) (ns : String) (sources : List String
         -- A local with the name of a type of the package would capture the
         -- type, and the functions in the type's namespace.
         let captured := f.declares.any fun x => pkg.types.any (·.name == x)
-        texts := texts.push (tolean.IR.Decl.print
+        texts := texts.push (methodMark pkg f ++ tolean.IR.Decl.print
           (if captured then { names with namespacePrefix := s!"_root_.{ns}." } else names) d)
       | none =>
         let text ← tryCatch (transFunc f) fun e => do
