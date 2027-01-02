@@ -757,7 +757,7 @@ func F() int { return g(3) }`, `Shown.text Example.F == "4"`, ""},
 func F() int { a := make([]int, 1); xs := make([]int, 0, len(a)); return xs[0] + 1 }`, "", "an index and a call"},
 		{"F", `type T struct { xs []int }
 func (t T) m() bool { return t.xs[99] == 0 }
-func F() int { t := T{xs: make([]int, 1)}; if false && t.m() { return 1 }; return 0 }`, "", "the right operand of &&"},
+func F() int { t := T{xs: make([]int, 1)}; if false && t.m() { return 1 }; return 0 }`, `Shown.text Example.F == "0"`, ""},
 		{"F", `func F() int { m := make(map[int]int); m[0] = 1; c := 0; for i := 0; i < len(m); i++ { c++; if i == 0 { m[1] = 2 } }; return c }`, "", "cannot change its bound"},
 		{"F", `func append(a []int, b []int) []int { return b }
 func F() int { xs := make([]int, 2); ys := []int{3, 4}; xs = append(xs, ys); xs[0] = 99; return ys[0] }`, "", "needs the built-in 'append'"},

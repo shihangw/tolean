@@ -783,7 +783,8 @@ def freshName (base : String) (added := true) : TM String := do
     s.pkg.types.map (leanName ·.name)
   let mut name := leanName base
   let mut k := 1
-  while outputNames.contains name || s.used.contains name ||
+  -- Even a quoted local can capture the prefix of an absolute model name.
+  while name == "«_root_»" || outputNames.contains name || s.used.contains name ||
       ((added || k > 1) && package.contains name) do
     k := k + 1
     name := leanName s!"{base}_{k}"
@@ -961,30 +962,9 @@ def guardAppending (f : FuncDef) (args : List Expr) : TM Unit := do
       unless Uses.isNewSlice a do
         fail a.span s!"'{f.name}' appends to this argument, and another name can share its array, so the argument must be a new slice"
 
-/-- An argument of an erased type still runs before the call. Permit a
-fresh log with inert fields as well as an existing one. -/
-private def erasedArg : Expr → Bool
-  | .paren _ e => erasedArg e
-  | .unary _ "&" (.ident ..) => true
-  | .unary _ "&" (.composite _ (some (.ident ..)) fields)
-  | .composite _ (some (.ident ..)) fields => fields.all fun
-      | .keyValue _ (.ident ..) v => Uses.isTotal v
-      | v => Uses.isTotal v
-  | a => Uses.isTotal a
-
-/-- The checks for every call of a function or method of the package,
-whichever way the output writes the call. -/
-def guardCall (s : Span) (f : FuncDef) (args : List Expr) : TM Unit := do
-  mustFollow s f.name
-  guardAppending f args
-  unless (← get).cfg.eraseTypes.isEmpty do
-    for ((_, ty), a) in f.params.zip args do
-      if !erasedArg a && (← paramType f ty) == .erased then
-        fail a.span "an erased argument could panic or have effects"
-
 def builtin (n : String) : TM Bool := do
   let pkg := (← get).pkg
-  return (← lookupLocal n).isNone && !pkg.funcs.any (·.name == n) &&
+  return (← lookupLocal n).isNone && !(← get).typeParams.contains n && !pkg.funcs.any (·.name == n) &&
     !pkg.values.any (·.name == n) && !pkg.types.any (·.name == n)
 
 /-- The hint affects allocation alone. Ignore it only if evaluating it
@@ -1104,6 +1084,195 @@ def localArithmetic (s : Span) (ty : Ty) (a op b : String) : TM String := do
     return s!"{a} ++ {b}"
   | _ => return s!"Go.wrap64 ({a} {sym} {b})"
 
+/-- The expression inside its parentheses. -/
+def unparen : Expr → Expr
+  | .paren _ e => unparen e
+  | e => e
+
+/-- Facts needed when a call drops an argument. `plain` rules out code
+run by formatting the value, including a user-defined method. A value may
+be safe to evaluate even if the translator cannot print its type. -/
+private structure Inert where
+  ty : Ty := .nil
+  plain : Bool := false
+  unsigned : Bool := false
+
+private def inertValue (t : Ty) : Inert :=
+  { ty := t, plain := [Ty.int, .byte, .bool, .string].contains t, unsigned := t == .byte }
+
+/-- An integer constant, not a local that shadows one. -/
+private def constantInt (e : Expr) : TM (Option Int) := do
+  let some ns := constLeaves e | return none
+  for n in ns do
+    if (← lookupLocal n).isSome then return none
+  let st ← get
+  let some (.int i, _) := Eval.constExpr st.goNames st.goTypes st.goConsts none e | return none
+  return some i
+
+/-- Only functions with no effects or panics on these arguments, by the
+standard library contracts (packages fmt, strconv, strings and math).
+In particular, Repeat checks the count and the size of the result. -/
+private def inertLibrary (q fn : String) (args : List Expr) (vs : List Inert) : TM Bool := do
+  if ← stdImport q "fmt" then
+    return ["Sprint", "Sprintf", "Sprintln"].contains fn && vs.all (·.plain)
+  if ← stdImport q "strconv" then
+    if ["Itoa", "FormatBool", "Quote", "QuoteToASCII", "QuoteToGraphic", "CanBackquote",
+        "IsPrint", "IsGraphic"].contains fn then return true
+    if ["FormatInt", "FormatUint"].contains fn then
+      let [_, b] := args | return false
+      let some base ← constantInt b | return false
+      return 2 ≤ base && base ≤ 36
+  if ← stdImport q "strings" then
+    if fn == "Repeat" then
+      let [s, n] := args | return false
+      let some count ← constantInt n | return false
+      if count == 0 || count == 1 then return true
+      let .lit _ .string raw := unparen s | return false
+      let some text := Eval.stringLit? raw | return false
+      return 0 ≤ count && text.utf8ByteSize * count.toNat < 2 ^ 63
+    return ["Contains", "HasPrefix", "HasSuffix", "Count", "Index", "LastIndex", "TrimSpace",
+      "TrimPrefix", "TrimSuffix", "ToLower", "ToUpper", "EqualFold"].contains fn
+  if ← stdImport q "math" then
+    return ["Abs", "Sqrt", "Floor", "Ceil", "Round", "RoundToEven", "Trunc", "Min", "Max",
+      "Sin", "Cos", "Tan", "Log", "Log2", "Log10", "Exp", "Pow", "IsNaN", "IsInf"].contains fn
+  return false
+
+/-- Go specification, "Selectors", "Composite literals", "Conversions",
+"Arithmetic operators" and "Calls". A discarded expression need not have
+Lean syntax. If a subexpression needs a check, leave it to `transExpr`.
+The fuel bounds the inspection of a nested expression. -/
+private def inertArg : Nat → Expr → TM (Option Inert)
+  | 0, _ => return none
+  | fuel + 1, e => do
+    let st ← get
+    match e with
+    | .ident _ n =>
+      if let some l ← lookupLocal n then return some (inertValue l.ty)
+      if let some v := st.pkg.values.find? (·.name == n) then
+        if let some t := v.type then return some (inertValue (← inFile v.file (resolveType t)))
+        if (← sentinelText? v).isSome then return some (inertValue .error)
+        if v.value.any (· matches .lit ..) then return some { plain := true }
+      return some { plain := ["true", "false", "nil"].contains n }
+    | .lit .. => return some { plain := true }
+    | .paren _ a => inertArg fuel a
+    | .selector _ obj field =>
+      if let .ident _ q := obj then
+        if (← lookupLocal q).isNone && ((st.pkg.imports.lookup st.file).getD []).any (·.1 == q) then
+          return some {}
+      let some v ← inertArg fuel obj | return none
+      let .named n ← underlying v.ty | return none
+      let some (_, t) ← fieldPath n field | return none
+      return some (inertValue t)
+    | .unary _ op a =>
+      if !["&", "+", "-", "!", "^"].contains op then return none
+      let some v ← inertArg fuel a | return none
+      return some (if op == "&" then {} else v)
+    | .binary _ op a b =>
+      let some x ← inertArg fuel a | return none
+      let some y ← inertArg fuel b | return none
+      if ["==", "!="].contains op && !Uses.comparesSafely a && !Uses.comparesSafely b &&
+          ![Ty.int, .byte, .string, .bool].contains x.ty && ![Ty.int, .byte, .string, .bool].contains y.ty then
+        return none
+      if ["/", "%"].contains op then
+        -- A simple nonzero decimal of this size stays nonzero even in float32.
+        let decimal := match unparen b with
+          | .lit _ .float raw => raw.length ≤ 32 && raw.toList.all (fun c => c.isDigit || c == '.') &&
+            raw.toList.any (fun c => c.isDigit && c != '0')
+          | _ => false
+        unless decimal do
+          let some n ← constantInt b | return none
+          if n == 0 then return none
+      if ["<<", ">>"].contains op && !y.unsigned then
+        let some n ← constantInt b | return none
+        if n < 0 then return none
+      if compareOps.contains op then return some (inertValue .bool)
+      return some { plain := x.plain && y.plain, unsigned := x.unsigned }
+    | .composite _ (some t) fields =>
+      -- A map literal can panic if it hashes an unhashable interface key.
+      match t with
+      | .ident _ n =>
+        let some { type := .structType .., .. } ← lookupType n | return none
+      | .structType .. | .sliceType .. | .arrayType .. => pure ()
+      | _ => return none
+      for field in fields do
+        let a := match field with | .keyValue _ _ v => v | v => v
+        if (← inertArg fuel a).isNone then return none
+      if let .ident _ n := t then return some (inertValue (.named n))
+      if let .sliceType _ (.ident _ n) := t then
+        if ["int", "bool", "byte", "string", "uint8", "int64"].contains n && (← builtin n) then
+          return some { plain := true }
+      return some {}
+    | .call _ (.ident _ n) [a] false =>
+      let some v ← inertArg fuel a | return none
+      if ← builtin n then
+        if ["any", "error"].contains n then return some { plain := v.plain }
+        if ["int", "int8", "int16", "int32", "int64", "rune", "float32", "float64", "string",
+            "bool", "len", "cap", "real", "imag"].contains n then return some { plain := true }
+        if ["uint", "uint8", "uint16", "uint32", "uint64", "uintptr", "byte"].contains n then
+          return some { plain := true, unsigned := true }
+      if (← lookupLocal n).isNone then
+        if let some td ← lookupType n then
+          if td.type matches .ident .. then
+            let t ← underlying (.named n)
+            if [Ty.int, .bool, .string, .byte].contains t then return some (inertValue (.named n))
+      return none
+    | .call _ (.sliceType _ (.ident _ n)) [a] false =>
+      if ["byte", "uint8", "rune", "int32"].contains n && (← builtin n) &&
+          (← inertArg fuel a).isSome then return some { plain := true }
+      return none
+    | .call _ (.selector _ (.ident _ q) fn) args false =>
+      let vs ← args.mapM (inertArg fuel)
+      if vs.all Option.isSome && (← inertLibrary q fn args (vs.filterMap id)) then
+        return some { plain := true }
+      if fn == "Error" && args.isEmpty && (← isSentinelVar (.ident e.span q)) then
+        return some (inertValue .string)
+      return none
+    | .call _ (.ident _ n) args false =>
+      if ["min", "max", "complex"].contains n && (← builtin n) then
+        let vs ← args.mapM (inertArg fuel)
+        if vs.all Option.isSome then return some { plain := (vs.filterMap id).all (·.plain) }
+      return none
+    | _ => return none
+
+/-- The erased parameter has no Lean argument. A constructor that returns
+one inert value also needs no evaluation. Inspect it in its own scope. -/
+private def erasedArg (e : Expr) : TM Bool := do
+  if (← inertArg 64 e).isSome then return true
+  let rec fields : Expr → Expr × List String
+    | .paren _ a => fields a
+    | .selector _ a name => let (x, ns) := fields a; (x, ns ++ [name])
+    | a => (a, [])
+  let (.call _ (.ident _ n) args false, path) := fields e | return false
+  if (← lookupLocal n).isSome then return false
+  let st ← get
+  let some f := st.pkg.funcs.find? (·.name == n) | return false
+  let .block _ [.ret _ [r]] := f.body | return false
+  unless args.length == f.params.length && f.typeParams.isEmpty do return false
+  for a in args do
+    if (← inertArg 64 a).isNone then return false
+  let params ← f.params.mapM fun (x, ty) => do
+    return ({ go := x, lean := x, ty := ← paramType f ty } : Local)
+  let .ok (value, _) := (inertArg 64 r).run { st with file := f.file, scopes := [params] } | return false
+  if value.isNone then return false
+  if path.isEmpty then return true
+  let [result] ← resultTypes f | return false
+  let mut t := result
+  for name in path do
+    let .named owner ← underlying t | return false
+    let some (_, ty) ← fieldPath owner name | return false
+    t := ty
+  return true
+
+/-- The checks for every call of a function or method of the package,
+whichever way the output writes the call. -/
+def guardCall (s : Span) (f : FuncDef) (args : List Expr) : TM Unit := do
+  mustFollow s f.name
+  guardAppending f args
+  unless (← get).cfg.eraseTypes.isEmpty do
+    for ((_, ty), a) in f.params.zip args do
+      if (← paramType f ty) == .erased && !(← erasedArg a) then
+        fail a.span "an erased argument could panic or have effects"
+
 /-- A call with effects: a method on an interface value, or a function with
 effects. Returns the Lean action and its result types. -/
 private def effectCallWith (transExpr : Expr → TM (String × Ty)) (e : Expr) : TM (Option (String × List Ty)) := do
@@ -1139,18 +1308,66 @@ private def effectCallWith (transExpr : Expr → TM (String × Ty)) (e : Expr) :
     return some (s!"{leanName name} {" ".intercalate argStrs.toList}", results)
   | _ => return none
 
-/-- Discard an inert argument even when there is no Lean expression for
-its value. Check that a built-in name does not stand for a local call. -/
-private def inertFormatArg (e : Expr) : TM Bool := do
-  if Uses.isTotal e then return true
-  match e with
-  | .call _ (.ident _ n) args false =>
-    if ["len", "cap", "min", "max", "int", "int64", "uint8", "byte", "string"].contains n &&
-        args.all Uses.isTotal then builtin n else return false
-  | .selector _ (.ident _ q) _ =>
+/-- Formatting a struct or slice also visits its members. Rule out user
+methods at every level, not just on the outer value (package fmt). -/
+private def plainFormatType : Nat → Ty → TM Bool
+  | 0, _ => return false
+  | fuel + 1, t => do
+    match t with
+    | .int | .bool | .byte | .string => return true
+    | .slice a | .array _ a => plainFormatType fuel a
+    | .named n =>
+      if (← get).pkg.funcs.any (fun f => f.recv.any (·.2 == n)) then return false
+      let some td ← lookupType n | return false
+      if td.type matches .structType .. then
+        return ← (← structFields n).allM fun (_, a) => plainFormatType fuel a
+      plainFormatType fuel (← inFile td.file (resolveType td.type))
+    | _ => return false
+
+/-- A discarded argument may need checks even when it is inside another
+format call. Keep those steps in argument order. No step computes a string
+that could stand for the result of Error or Sprint elsewhere. -/
+private def formatSteps (transExpr : Expr → TM (String × Ty)) :
+    Nat → Bool → Expr → TM (List String)
+  | 0, _, e => fail e.span "too many nested format calls"
+  | fuel + 1, nested, e => do
+    let arg := unparen e
+    if let some i ← inertArg 64 arg then
+      unless !nested || i.plain || (← plainFormatType 64 i.ty) do
+        fail arg.span "formatting this argument could call a user method"
+      return []
+    if let .call _ (.selector _ (.ident _ q) fn) args false := arg then
+      if fn == "Repeat" && (← stdImport q "strings") then
+        fail arg.span "strings.Repeat needs a safe constant count and a result length that fits int"
+      if ["Sprint", "Sprintf", "Sprintln"].contains fn && (← stdImport q "fmt") then
+        return (← args.mapM (formatSteps transExpr fuel true)).flatten
+    if let .call _ (.ident _ n) [a] false := arg then
+      if ["len", "cap"].contains n && (← builtin n) && (unparen a matches .sliceExpr ..) then
+        return ← formatSteps transExpr fuel false a
     let st ← get
-    return (← lookupLocal q).isNone && ((st.pkg.imports.lookup st.file).getD []).any (·.1 == q)
-  | _ => return false
+    if let .sliceExpr pos obj lo none := arg then
+      if let .ok ((str, ty), after) := (transExpr obj).run st then
+        if (← underlying ty) == .string then
+          set after
+          let some a := lo | return if after.steps > st.steps then [str] else []
+          let (i, it) ← transExpr a
+          unless (← underlying it) == .int do fail pos "the low bound must be an integer"
+          panicStep pos st.panicKinds .sliceOutOfRange
+          -- The suffix can start inside a UTF-8 sequence. Check its byte length only.
+          return [s!"(← _root_.tolean.Go.checkedSuffix (_root_.tolean.Go.bytes {str}) {i})"]
+    if let .call pos (.selector _ obj "Error") [] false := arg then
+      if let .call _ callee _ _ := unparen obj then
+        if (← stdCallee callee) == some "errors.New" then
+          return ← formatSteps transExpr fuel false obj
+      if let .ok ((err, .error), after) := (transExpr obj).run st then
+        if ← builtin "error" then
+          set after
+          panicStep pos st.panicKinds .nilDereference
+          return [s!"(← _root_.tolean.Go.checkError {err})"]
+    let (value, t) ← transExpr arg
+    if nested && !(← plainFormatType 64 t) then
+      fail arg.span "formatting this argument could call a user method"
+    return if (← get).steps > st.steps then [value] else []
 
 mutual
 
@@ -1209,6 +1426,20 @@ partial def transExpr (e : Expr) : TM (String × Ty) := do
       | some (path, ft) => return (".".intercalate (x :: path.map leanName), ft)
       | none => fail s s!"'{tn}' has no field '{name}'"
     | _ => fail s s!"cannot read the field '{name}' here"
+  | .sliceExpr s obj lo hi => do
+    unless (← get).formatArg do fail s "this expression is not supported"
+    if let some h := hi then
+      let .call _ (.ident _ "len") [.ident _ y] false := h | fail s "a high bound can depend on capacity"
+      let .ident _ x := obj | fail s "expected a slice variable"
+      unless x == y && (← builtin "len") do fail s "a high bound can depend on capacity"
+    let before := (← get).panicKinds
+    let (xs, t) ← transExpr obj
+    unless (← underlying t) matches .slice .. do fail s "expected a slice"
+    let some a := lo | return (xs, t)
+    let (i, it) ← transExpr a
+    unless (← underlying it) == .int do fail s "the low bound must be an integer"
+    panicStep s before .sliceOutOfRange
+    return (s!"(← _root_.tolean.Go.checkedSuffix {xs} {i})", t)
   | .index s obj key => do
     let before := (← get).panicKinds
     let some m ← mapPlace? obj | do
@@ -1235,12 +1466,6 @@ partial def transExpr (e : Expr) : TM (String × Ty) := do
     | _ => fail s s!"the operator '{op}' is not supported"
   | .binary s op lhs rhs => do
     if let some folded ← constFold? e then return folded
-    -- `←` would run a call in the right operand of `&&` or `||` before the
-    -- left one, even when Go skips it.
-    if op == "&&" || op == "||" then
-      let panicking := (← get).panicking
-      if (exprIdents rhs).any fun n => panicking.any fun g => g == n || g.endsWith ("." ++ n) then
-        fail s s!"the right operand of {op} may not call a function that can panic"
     let before := (← get).panicKinds
     let (a, ta) ← transExpr lhs
     let left := (← get).panicKinds
@@ -1255,14 +1480,27 @@ partial def transExpr (e : Expr) : TM (String × Ty) := do
       if inRhs && op == "&&" then return (s!"(← (if {a} then (do return {b}) else pure false))", .bool)
       if inRhs then return (s!"(← (if {a} then pure true else (do return {b})))", .bool)
       return (s!"({a} {op} {b})", .bool)
-    if (← get).formatArg && (op == "/" || op == "%") then
-      unless (← underlying ta) == .int && (← underlying tb) == .int do
-        fail s "only integer division is supported here"
+    if (← get).formatArg && ["<<", ">>", "/", "%"].contains op then
+      let shift := op == "<<" || op == ">>"
+      let result := if !shift && ta == .int then tb else ta
+      let intArg := fun (code : String) (t : Ty) => do
+        match ← underlying t with
+        | .int => pure code
+        | .byte => pure s!"(_root_.Int.ofNat ({code}).toNat)"
+        | _ => fail s "a checked arithmetic operation needs integer operands"
+      let a ← intArg a ta
+      let b ← intArg b tb
+      let narrow := fun (code : String) => do
+        if (← underlying result) == .byte then return s!"({code}).toNat.toUInt8"
+        return code
+      if shift then
+        panicStep s before .negativeShift
+        return (← narrow s!"(← _root_.tolean.Go.checkedShift {op == "<<"} {a} {b})", ta)
       let fn := if op == "/" then "_root_.Int.tdiv" else "_root_.Int.tmod"
       if let some (n, _) ← constFold? rhs then
-        if n != "0" then return (s!"(Go.wrap64 ({fn} {a} {b}))", .int)
+        if n != "0" then return (← narrow s!"(_root_.tolean.Go.wrap64 ({fn} {a} {b}))", result)
       panicStep s before .divideByZero
-      return (s!"(← _root_.tolean.Go.checkedDivision {fn} {a} {b})", .int)
+      return (← narrow s!"(← _root_.tolean.Go.checkedDivision {fn} {a} {b})", result)
     if op == "==" || op == "!=" then equalityGuard s lhs rhs ta tb
     if op == "!=" && tb == .nil then return (s!"({a}).isSome", .bool)
     if op == "==" && tb == .nil then return (s!"({a}).isNone", .bool)
@@ -1280,7 +1518,8 @@ partial def transExpr (e : Expr) : TM (String × Ty) := do
         if (← underlying ta) == .string then fail s "string concatenation needs two strings"
         if (← underlying ta) == .byte then return (s!"({a} {op} {← byteOperand rhs b tb})", ta)
         if (← underlying tb) == .byte then return (s!"({← byteOperand lhs a ta} {op} {b})", tb)
-        return (s!"(Go.wrap64 ({a} {op} {b}))", t)
+        let result := if (← get).formatArg then (if ta == .int then tb else ta) else t
+        return (s!"(Go.wrap64 ({a} {op} {b}))", result)
       | .string => if op == "+" then return (s!"({a} ++ {b})", t) else fail s "not supported"
       | _ => fail s s!"the operator '{op}' is not supported on this type"
     fail s s!"the operator '{op}' is not supported"
@@ -1342,14 +1581,10 @@ partial def transPureCall (s : Span) (callee : Expr) (args : List Expr) : TM (St
         let (first, _) ← transExpr inner
         let saved := (← get).formatArg
         modify fun st => { st with formatArg := true }
-        let mut needed := #[]
-        for arg in rest do
-          if ← inertFormatArg arg then continue
-          let steps := (← get).steps
-          let (value, _) ← transExpr arg
-          if (← get).steps > steps then needed := needed.push value
+        let needed ← rest.mapM (formatSteps transExpr 64 false)
+        let needed := needed.flatten
         modify fun st => { st with formatArg := saved }
-        let x := if needed.isEmpty then first else s!"({first}, {", ".intercalate needed.toList}).1"
+        let x := if needed.isEmpty then first else s!"({first}, {", ".intercalate needed}).1"
         return (s!"({← outside "Go" "Go.errorf" "_root_.tolean.Go.errorf"} {x})", .error)
       fail s "only fmt.Errorf with a leading %w is supported"
     | _ => fail s "only fmt.Errorf with a leading %w is supported"
@@ -1365,6 +1600,18 @@ partial def transPureCall (s : Span) (callee : Expr) (args : List Expr) : TM (St
       let xs ← (args.zip ps).mapM fun (a, t) => transExprAs a t
       if xs.length != ps.length || args.length != ps.length then fail s "the number of arguments does not match"
       return (s!"({" ".intercalate (l.lean :: xs)})", resultTy rs)
+    if (← get).formatArg && ["int", "int64", "byte", "uint8"].contains name && (← builtin name) then
+      let [a] := args | fail s "expected one operand"
+      let (x, t) ← transExpr a
+      let byte := name == "byte" || name == "uint8"
+      match ← underlying t with
+      | .int =>
+        if byte then return (s!"((({x} : _root_.Int) % 256).toNat.toUInt8)", .byte)
+        return (x, .int)
+      | .byte =>
+        if byte then return (x, .byte)
+        return (s!"(_root_.Int.ofNat ({x}).toNat)", .int)
+      | _ => fail s "expected an integer operand"
     let pkg := (← get).pkg
     if let some td := pkg.types.find? (·.name == name) then
       -- A conversion to a named type with the same Lean type.
@@ -1432,12 +1679,24 @@ partial def transPureCall (s : Span) (callee : Expr) (args : List Expr) : TM (St
         return (s!"(Int.ofNat ({x}).length)", .int)
       fail s s!"unknown function '{name}'"
   | _, .selector _ obj method =>
+    -- A receiver, like an argument, is evaluated before the method runs.
+    let beforeReceiver := !(← get).panicKinds.isEmpty
     let owned : Option Local ← match obj with
       | .ident _ n => (·.filter (·.ownedPointer)) <$> lookupLocal n
       | _ => pure none
     let (x, t) ← match owned with
       | some l => pure (l.lean, l.ty)
       | none => transExpr obj
+    if (← get).formatArg then
+      if let .named n := t then
+        if (← underlying t) == .int then
+          let some f := (← get).pkg.funcs.find? (·.name == s!"{n}.{method}")
+            | fail s "unknown integer method"
+          if f.pointerReceiver then fail s "expected a value receiver"
+          let (argStrs, _) ← transArgs s f args (some beforeReceiver)
+          let call := s!"_root_.{(← get).ns}.{leanName n}.{leanName method} {x}{argStrs}"
+          let bind := if (← get).panicking.contains f.name then "← " else ""
+          return (s!"({bind}{call})", resultTy (← resultTypes f))
     match ← underlying t with
     | .named tn =>
       unless (← methodStruct? t) == some tn do
@@ -1446,7 +1705,7 @@ partial def transPureCall (s : Span) (callee : Expr) (args : List Expr) : TM (St
       | some f =>
         if (← get).updating.contains f.name then
           fail s "a call that updates its receiver needs its own statement"
-        let (argStrs, _) ← transArgs s f args
+        let (argStrs, _) ← transArgs s f args (some beforeReceiver)
         let results ← resultTypes f
         if (← get).panicking.contains f.name then
           return (s!"(← {x}.{leanName method}{argStrs})", resultTy results)
@@ -1458,10 +1717,10 @@ partial def transPureCall (s : Span) (callee : Expr) (args : List Expr) : TM (St
 /-- The arguments of a call to `f`, without those of erased types, and the
 type for each type parameter. When `f` can panic, its arguments run first, and
 no index may stand before the call in the statement. -/
-partial def transArgs (s : Span) (f : FuncDef) (args : List Expr) :
+partial def transArgs (s : Span) (f : FuncDef) (args : List Expr) (beforeReceiver : Option Bool := none) :
     TM (String × List (String × Ty)) := do
   guardCall s f args
-  let before := !(← get).panicKinds.isEmpty
+  let before := beforeReceiver.getD (!(← get).panicKinds.isEmpty)
   let mut out : Array (String ⊕ (Expr × Ty)) := #[]
   let mut typed : List (Expr × Ty × Ty) := []
   for ((_, pty), a) in f.params.zip args do
@@ -2166,11 +2425,6 @@ def assignValues (depth : Nat) (s : Span) (op : String) (lhs : List Expr)
     | other => fail other.span "only locals can be assigned"
   return lines
 
-/-- The expression inside its parentheses. -/
-def unparen : Expr → Expr
-  | .paren _ e => unparen e
-  | e => e
-
 /-- The statements of a clause of a `switch`. `break` in the output would leave
 the loop around the `switch`, so the statements must not hold one. -/
 def clauseBody (ss : List Stmt) : TM (List Stmt) :=
@@ -2229,6 +2483,9 @@ partial def transReturn (mode : Mode) (depth : Nat) (s : Span) (results : List E
   let vals ← (results.zip expected).mapM fun (r, t) => do
     match t with
     | .pointer _ => return (← transPointer r).1
+    | .erased =>
+      unless ← erasedArg r do fail r.span "an erased result could panic or have effects"
+      return "default"
     | _ => transExprAs r t
   returnValues mode depth vals
 
@@ -2894,7 +3151,12 @@ those without effects, each after the functions it calls. A certificate
 runs `Pure.translateFuncs` in this order, as `translatePkg` does. -/
 def pureOrder (pkg : Pkg) (cfg : Config) : List String :=
   let effectful := findEffectful pkg (closure pkg cfg.roots)
-  (funcOrderOf pkg cfg).filter (!effectful.contains ·)
+  -- A constructor of an erased type must return Unit, not a reference to
+  -- the omitted structure. Its return expression still needs the erasure check.
+  let erased := pkg.funcs.filterMap fun f => match f.results with
+    | [.star _ (.ident _ t)] | [.ident _ t] => if cfg.eraseTypes.contains t then some f.name else none
+    | _ => none
+  (funcOrderOf pkg cfg).filter (fun n => !effectful.contains n && !erased.contains n)
 
 /-- Whether an expression gives a value that no other name can change. The
 binary operators and the unary operators other than `&` and `<-` give numbers,

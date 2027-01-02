@@ -159,7 +159,7 @@ returns the written slice after its results, so a root cannot do this. A
 An index out of range panics, so the Lean function returns
 an `Except`. When a statement has both an index and a call that can panic, Go
 can run the call first. Tolean refuses this, except when the index is in the
-call's own arguments.
+call's own arguments or receiver.
 
 A counted loop can go up, as in `for i := a; i < b; i++`, or down, as in
 `for i := a; i > b; i--`. It can hold `break`, `continue`, `return` and other
@@ -215,7 +215,10 @@ Go values. Review it with care.
   on the right of an erased assignment, because these could panic. It also
   refuses a condition that compares two variables, because Go can panic when
   it compares two interface values. An argument passed to an erased
-  parameter must also be safe to leave out.
+  parameter must also be safe to leave out. A field may hold the erased
+  pointer, even a nil one. Reading the pointer is safe, but reading through
+  it is not. A fresh struct or a constructor with a single return can supply
+  the argument when the arguments and fields have no effects and cannot panic.
 
 `tests/go/check` also translates each package in `corpus/translate/*/` with
 the options in its `args` file. The result must equal the committed `.lean`
@@ -543,6 +546,25 @@ not keep their values. The output keeps checks that can panic and calls
 that affect the state. It leaves out arguments that do neither. If Tolean
 cannot express a check or an effect, or if the order that Go leaves open
 could change the result, it refuses the call.
+
+For example, a conversion, a shift by a nonnegative constant or a division
+by a nonzero constant can disappear when its operands are safe. The same
+holds for selected library calls such as `strconv.Itoa` and `math.Sqrt`.
+For `strings.Repeat`, Tolean must also know that the count is nonnegative
+and the length fits an `int`. A nested `fmt.Sprint` or `fmt.Sprintf` needs
+operands that the formatter can print without calling user methods.
+
+The checks include a negative shift count, a zero integer divisor, a low
+bound outside the length in `xs[i:]` and a call of `err.Error()` on a nil
+error. The last check assumes the same abstract error model as the rest of
+the translation. It does not run a user implementation or compute its text.
+A slice with an explicit high bound can depend on the capacity, which the
+translation does not know.
+
+A call on the right of `&&` or `||` runs only when Go needs it. Even if a
+guard always prevents a panic, a function with one of these checks can now
+have an `Except` result. It can no longer stand for a pure function argument
+or for a method in the adapter that lets a local struct implement an interface.
 
 Neither translation runs the formatter. The model records the first wrapped
 error, not the message or further wraps. It does not cover code that
