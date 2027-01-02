@@ -29,33 +29,47 @@ certificates cover these forms. This record extends the
   rule, because it is the existing field assignment. `r.a.x = e` is not on the
   proved path yet.
 
-## Names
+## Erased types
 
-The output names the type of a field in the zero value, as in
-`({ x := 0 } : Inner)`. A parameter or a local named `Inner` would hide that
-type in Lean. So the proved path refuses such a name when `Inner` is the type
-of a field, and the string translation writes the function.
+`--erase-type` writes a field of an erased struct as `Unit`. The proved path
+reads only the declarations of the package, so the translator leaves out each
+function that the proved path accepts only because it reads the type of such a
+field. The certificate gives no encoder to a struct with such a field.
 
-## Long bodies with struct locals
+## Certificates
 
-A newly admitted function whose proof Lean rejects takes the other theorems
-of its file with it. So we looked for such a function among structs that
-branches assign, and found that five branches with `||` in their conditions
-were enough. Flat structs and `int` locals failed in the same way.
+A proof that Lean rejects takes the other theorems of its file with it. So a
+newly admitted function must not have a proof that Lean may reject.
 
-`go_join`, which proves a long body one statement at a time, had two gaps.
+`go_join`, which proves a long body one statement at a time, had three gaps.
 It had no encoder for a struct, so it left every struct local to the older
-proof, whose cost grows with the number of paths. It now uses the encoder
-and the decoder that the certificate defines for the struct. It also could not
-use a condition after it had rewritten a variable that the condition names.
-It now asks `omega` before it gives up. We added no limit on admission.
+proof, whose cost grows with the number of paths. It could not use a
+condition after it had rewritten a variable that the condition names. It did
+not see that two spellings of a zero struct are equal when a goal had several
+such equations. All three are closed, and a function that uses a struct that
+holds a struct now runs `go_join` before the other tactics, which would spend
+the heartbeat limit that it shares with them.
 
-## Limits
+That is still not enough for every body. So such a function gets a theorem
+only within limits that we measured (`nestedLimit` in `Certify.lean`). The
+limits are in the certificate only. The function is still translated, and the
+certificate lists it without a theorem. A function that uses no such struct
+is not limited, so no function loses a theorem that it had before.
 
-Certificates have the limits that they have for flat structs. For example, a
-function with loops and struct locals gets a certificate only in the shapes
-the [guide](../go/README.md) lists, and a long loop body that calls a helper in
-each branch can exceed Lean's heartbeat limit.
+| Limit | Measured |
+|---|---|
+| 8 branches | Bodies with 10 branches on a struct of 63 fields, or with 24 on a small one, ran out of heartbeats |
+| 16 tests before a panic | 16 indexed reads in a straight body passed, and 32 did not |
+| 64 fields of basic types in a struct | 128 did not pass |
+| 32 fields of its own | Lean rejects the decoder of 33 |
+| comparisons times the square of the fields at most 1024 | Two comparisons of 32 fields did not pass in one body |
+
+The limits are estimates for shapes that we tried, and not a proof that every
+body inside them passes. `tests/go/enumerate` has shapes on both sides.
+
+Flat structs have limits of their own, which this change leaves as they are
+([#628](https://github.com/shihangw/tolean/issues/628)). For example, a flat
+struct with more than 32 fields has no decoder either.
 
 The theorem that relates the two interpreters, `Proof/RunCall.lean`, still
 covers only fields of basic types.

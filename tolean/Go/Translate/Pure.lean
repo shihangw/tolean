@@ -266,15 +266,31 @@ def fieldTys (ctx : Ctx) (nested : String → Bool) :
     let t ← fieldTy ctx nested te
     if fieldOK f then return (f, t) :: (← fieldTys ctx nested fs) else none
 
+/-- The types of the fields of the struct type `name`, when the type has a
+name that the output may use, its fields have distinct names, and each field
+has a basic type or one of the struct types `inner`. -/
+def structFields (ctx : Ctx) (inner : List String) (name : String) :
+    Option (List (String × Ty)) := do
+  let fields ← ctx.program.structs.lookup name
+  if bindOK name && (fields.map (·.1)).Nodup then
+    fieldTys ctx inner.contains fields
+  else none
+
+/-- The struct types that nest at most `depth` struct types more than
+`inner` does. One pass looks at each struct once, so the work does not double
+with each level of nesting. The passes stop when one adds nothing. -/
+def acceptedStructs (ctx : Ctx) : Nat → List String → List String
+  | 0, inner => inner
+  | depth + 1, inner =>
+    let next := ctx.program.structs.filterMap fun (name, _) =>
+      if (structFields ctx inner name).isSome then some name else none
+    if next.length == inner.length then inner else acceptedStructs ctx depth next
+
 /-- `structTys` for a struct type that nests at most `depth` struct types,
 itself included. A type that holds itself has no such depth. -/
 def structTysAt (ctx : Ctx) : Nat → String → Option (List (String × Ty))
   | 0, _ => none
-  | depth + 1, name => do
-    let fields ← ctx.program.structs.lookup name
-    if bindOK name && (fields.map (·.1)).Nodup then
-      fieldTys ctx (fun inner => (structTysAt ctx depth inner).isSome) fields
-    else none
+  | depth + 1, name => structFields ctx (acceptedStructs ctx depth []) name
 
 /-- The fields of a struct type, with their types, when the type has a name
 that the output may use, its fields have distinct names, and `fieldTys`
@@ -282,22 +298,13 @@ gives their types. -/
 def structTys (ctx : Ctx) (name : String) : Option (List (String × Ty)) :=
   structTysAt ctx Eval.structDepth name
 
-/-- The struct types that the package uses as the type of a field. The output
-names such a type in the zero value of the struct around it. -/
-def nestedTypeNames (p : Eval.Program) : List String :=
-  p.structs.flatMap fun (_, fields) => fields.filterMap fun
-    | (_, .ident _ name) => if (p.structs.lookup name).isSome then some name else none
-    | _ => none
-
 /-- Whether a value of type `t` holds an error: the type `error`, or a struct
 with such a field. Without fuel the answer is yes, which refuses. -/
 def holdsError (ctx : Ctx) : Nat → Ty → Bool
   | 0, _ => true
   | _ + 1, .error => true
-  | n + 1, .strct name =>
-    match structTys ctx name with
-    | some tys => tys.any fun ft => holdsError ctx n ft.2
-    | none => true
+  -- No field of a struct in the subset has the type `error`.
+  | _ + 1, .strct name => (structTys ctx name).isNone
   | _ + 1, _ => false
 
 /-- Whether `o` is `==` or `!=` on structs that hold an error. Go compares
@@ -1635,9 +1642,6 @@ def translateFunc (ctx : Ctx) : Decl → TM (IR.Decl × FnSig)
     -- Several parameters may be `_`: the interpreter binds none of them.
     unless ((ps.map (·.1)).filter (· != "_")).Nodup do reject sp "two parameters have one name"
     unless ps.all (fun (n, _) => n == "_" || bindOK n) do reject sp "a parameter has a reserved name"
-    -- Such a name would hide the type that a zero value names.
-    if (ps.map (·.1) ++ Eval.Stmt.declares (.block bsp body)).any (nestedTypeNames ctx.program).contains then
-      reject sp s!"'{name}' declares a name of a struct type that another struct holds"
     let env : Env := ps.map fun (n, t) => ⟨n, t⟩
     let b ← translateTop ctx env result false body
     if !b.throws then

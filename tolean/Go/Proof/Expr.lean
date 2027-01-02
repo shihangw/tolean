@@ -1074,8 +1074,8 @@ theorem plain_out {ρ : Eval.Env} {c : IR.Expr} (hd : divisors c = []) :
 theorem structTys_some {ctx : Ctx} {depth : Nat} {name : String} {tys : List (String × Ty)}
     (h : structTysAt ctx (depth + 1) name = some tys) :
     ∃ fields, ctx.program.structs.lookup name = some fields ∧ (fields.map (·.1)).Nodup ∧
-      fieldTys ctx (fun inner => (structTysAt ctx depth inner).isSome) fields = some tys := by
-  rw [structTysAt] at h
+      fieldTys ctx (acceptedStructs ctx depth []).contains fields = some tys := by
+  rw [structTysAt, structFields] at h
   cases hl : ctx.program.structs.lookup name with
   | none => simp [hl] at h
   | some fields =>

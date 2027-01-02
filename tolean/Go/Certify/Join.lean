@@ -487,6 +487,19 @@ def reduceSome (s : State) (e : Expr) : MetaM (Expr × Expr) := do
   unless v.isAppOfArity ``Option.some 2 do throwError "go_join: no value for {e}: {v}"
   return (v.appArg!, ← r.getProof)
 
+/-- A proof of an equation whose sides are the same by definition, or of a
+conjunction of them. The state of a branch is an equation for each part of a
+struct that holds a zero value. -/
+def byDefinition (e : Expr) (depth : Nat := maxDepth) : MetaM (Option Expr) := do
+  let depth + 1 := depth | return none
+  if e.isAppOfArity ``And 2 then
+    let some a ← byDefinition (e.getArg! 0) depth | return none
+    let some b ← byDefinition (e.getArg! 1) depth | return none
+    return some (← mkAppM ``And.intro #[a, b])
+  let some (_, a, b) := e.eq? | return none
+  if ← isDefEq a b then return some (← mkEqRefl a)
+  return none
+
 /-- Prove `e`, by simplification. -/
 def prove (s : State) (g : MVarId) : MetaM Unit := g.withContext do
   let r ← reduce s (← instantiateMVars (← g.getType))
@@ -497,8 +510,8 @@ def prove (s : State) (g : MVarId) : MetaM Unit := g.withContext do
       return ← g.assign (← mkEqMPR (← r.getProof) (mkFVar h))
   -- The printed zero of a struct and its `Inhabited` zero can differ in
   -- syntax only (#625).
-  if let some (_, a, b) := r.expr.eq? then
-    if ← isDefEq a b then return ← g.assign (← mkEqMPR (← r.getProof) (← mkEqRefl a))
+  if let some h ← byDefinition r.expr then
+    return ← g.assign (← mkEqMPR (← r.getProof) h)
   -- A condition `p ∨ q` that fails gives `x = y ∧ x ≤ 2`. The simplifier
   -- then writes `y` for `x`, so it no longer sees that `y ≤ 2`. `omega` does.
   let saved ← saveState

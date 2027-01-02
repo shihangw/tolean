@@ -898,6 +898,8 @@ structure LoopCalls where
   /-- Whether admission used the rules of #425. Both tactic names now use
   the same compositional link proof. -/
   deep : Bool := false
+  /-- The function uses a struct that holds a struct. -/
+  nested : Bool := false
   /-- The encoders of the structs. -/
   encoders : List String := []
 
@@ -1066,7 +1068,7 @@ def loopLemma (names : tolean.IR.Names) (fname lname : String) (params : List (S
        -- `decAt` forever.
        let gens := if calleeLoops then String.join ((state ++ others).zipIdx.map fun ((n, _, _, dec), i) =>
          s!"    generalize tolean.Go.Certify.decAt {dec} ρ {quote n} = c{i} at *\n") else ""
-       gens ++ s!"    {if calleeLoops then (if calls.deep then "go_deep_loop_link" else "go_loop_link") else if calls.deep then "go_deep_link" else "go_link"} [tolean.Go.Certify.setNames, lookup_set_self, lookup_set_ne, isSome_lookup_set, Id.run, {", ".intercalate (hyps ++ extra)}]\n") ++
+       gens ++ s!"    {if calls.nested then (if calleeLoops then "go_nested_loop_link" else "go_nested_link") else if calleeLoops then (if calls.deep then "go_deep_loop_link" else "go_loop_link") else if calls.deep then "go_deep_link" else "go_link"} [tolean.Go.Certify.setNames, lookup_set_self, lookup_set_ne, isSome_lookup_set, Id.run, {", ".intercalate (hyps ++ extra)}]\n") ++
       s!"  · intro ρ hI\n" ++
       s!"    {bindHyps}\n" ++
       s!"    simp [tolean.Go.Certify.setNames, {", ".intercalate stateHyps}]"
@@ -1284,6 +1286,53 @@ def recDepth (loopFree : Bool) (lines : Nat) : Option Nat :=
   else if !loopFree || lines > 1000 then some 20000
   else none
 
+/-! ### Nested structs
+
+A proof that Lean rejects takes the other theorems of the file with it. So a
+function that uses a struct that holds a struct gets a theorem only within
+limits that we measured. The limits are in the certificate only: the function
+is still translated. Such a function had no theorem before it was admitted,
+so no limit here takes one away. -/
+
+/-- The scalar fields of each struct, through the structs that it holds.
+`structs` lists a struct after those that it holds. A count stops at 1000,
+which a struct of `holders` with more than 32 fields also gets. -/
+def leafCounts (p : Eval.Program) (holders structs : List String) : List (String × Nat) :=
+  structs.foldl (init := []) fun table name =>
+    let fields := (p.structs.lookup name).getD []
+    let n := fields.foldl (init := 0) fun n (_, te) => n + match te with
+      | .ident _ t => (table.lookup t).getD 1
+      | _ => 1
+    (name, if holders.contains name && fields.length > 32 then 1000 else min n 1000) :: table
+
+/-- The branches of a body, and its tests before a panic. -/
+def branchCounts : IR.Body → Nat × Nat
+  | .ite _ (.throw _) b => let n := branchCounts b; (n.1, n.2 + 1)
+  | .ite _ a b =>
+    let x := branchCounts a
+    let y := branchCounts b
+    (x.1 + y.1 + 1, x.2 + y.2)
+  | .letState _ a b | .handle a _ b | .matchNull _ _ a b | .matchTag _ _ _ _ _ a b
+  | .fold _ _ a _ b _ | .letCall _ _ _ _ _ _ _ a _ b =>
+    let x := branchCounts a
+    let y := branchCounts b
+    (x.1 + y.1, x.2 + y.2)
+  | .let _ _ rest | .letLifted _ _ rest | .letTuple _ _ rest | .letArray _ _ _ rest
+  | .bind _ _ _ rest | .bindLift _ _ _ _ rest | .letBorrow _ _ _ _ _ _ rest => branchCounts rest
+  | .value _ | .throw _ | .exit .. | .state _ | .yield .. | .done .. => (0, 0)
+
+/-- Why a function that uses a struct with `leaves` scalar fields has no
+theorem yet. A comparison may be one of two structs unless a side is a
+literal, and its proof grows with the square of the fields. -/
+def nestedLimit (leaves : Nat) (body : IR.Body) : Option String :=
+  let (branches, checks) := branchCounts body
+  let comparisons := ((bodyParts body).1.filter fun
+    | .eq a b | .ne a b => !(a matches .int _ | .bool _ | .string _) &&
+        !(b matches .int _ | .bool _ | .string _)
+    | _ => false).length
+  if branches ≤ 8 && checks ≤ 16 && leaves ≤ 64 && comparisons * leaves * leaves ≤ 1024 then none
+  else some "a function that uses a struct that holds a struct has a certificate yet only with at most 8 branches, 16 tests before a panic, 64 fields in all in each struct, and few comparisons of large structs (#628)"
+
 /-- The certificate of the package in `files` (path and source), translated
 with `cfg` as the Lean module `leanModule` with namespace `transNs`. Each
 function that qualifies gets theorems, and the certificate lists every other
@@ -1309,20 +1358,35 @@ def certify (files : List (String × String)) (cfg : Translate.Config)
   let decls := if shape.isSome then Pointers.lower source else source
   let mut entries : List String := []
   let mut storeEntries : List String := []
-  let order := Translate.pureOrder pkg cfg
+  let order := Translate.pureOrder pkg cfg decls
   -- A function the proved path already translates from the original tree
   -- needs no pointer proof, even when the same package has pointer calls.
   let direct := if shape.isSome then Pure.translateFuncs source order else []
   let independent := direct.map (·.2.name)
   let ir := (Pure.translateFuncs decls order).map (·.1)
   let prog := Eval.program decls
-  let ctx : Pure.Ctx := { program := prog, known := [] }
   -- Only the structs that the translation defines: those the roots reach (#423).
   let reached := Translate.closure pkg cfg.roots
+  -- The output writes a field of an erased type as `Unit`, which no encoder
+  -- takes.
+  let written : Pure.Ctx :=
+    { program := Eval.program (decls.map (Translate.hideFieldTypes cfg.eraseTypes)), known := [] }
   let declared : Structs := prog.structs.filterMap fun (name, _) =>
     if !reached.contains name || cfg.eraseTypes.contains name then none else
-    (Pure.structTys ctx name).map fun tys => (name, tys.map fun (f, t) => (f, t.lean))
-  let structs := fieldsFirst declared.length [] declared
+    (Pure.structTys written name).map fun tys => (name, tys.map fun (f, t) => (f, t.lean))
+  let ordered := fieldsFirst declared.length [] declared
+  -- The structs that hold a struct. The link theorems of the functions that
+  -- use one are proved one statement at a time first.
+  let holders := prog.structs.filterMap fun (name, fields) =>
+    if fields.any fun
+        | (_, .ident _ t) => (prog.structs.lookup t).isSome
+        | _ => false
+    then some name else none
+  let leaves := leafCounts prog holders (ordered.map (·.1))
+  -- A large one has no encoder: Lean rejects the decoder of a struct with
+  -- more than 32 fields, and the functions that use it have no theorem.
+  let structs := ordered.filter fun (name, _) =>
+    !(holders.contains name && (leaves.lookup name).getD 1 > 64)
   let comparable := comparableStructs structs
   let encoders := structs.map (fun (n, _) => s!"enc.{tolean.IR.identName n}") ++
     structs.filterMap fun (n, fs) => (structEq comparable transNs n fs).map fun _ => s!"eq.{tolean.IR.identName n}"
@@ -1363,6 +1427,8 @@ def certify (files : List (String × String)) (cfg : Translate.Config)
     namespacePrefix := s!"_root_.{transNs}." }
   for d in ir do
     let .function name params ret body := d | continue
+    let used := (d.refs.map (·.name)).filter holders.contains
+    let nested := !used.isEmpty
     -- A local of the function can take the place of `Id` and its like.
     let locals := (pkg.funcs.find? (·.name == name)).map (·.declares)
     let names := { names with
@@ -1383,6 +1449,10 @@ def certify (files : List (String × String)) (cfg : Translate.Config)
         skipped := skipped ++ [(name, reason)]
         continue
       if let some reason := branchIndex indexDepths branchy name params body then
+        skipped := skipped ++ [(name, reason)]
+        continue
+    if nested then
+      if let some reason := nestedLimit (used.foldl (fun m s => max m ((leaves.lookup s).getD 1)) 1) body then
         skipped := skipped ++ [(name, reason)]
         continue
     let cost := if free.contains name then errorCost errorCosts calls params.length body else none
@@ -1407,12 +1477,12 @@ def certify (files : List (String × String)) (cfg : Translate.Config)
     -- Each loop sees the types of the locals in its own scope.
     let lemmas := (loopsTyped params body).zipIdx.mapM fun ((l, locals), i) => do
       let lname := tolean.IR.identName s!"{name}_loop{i + 1}"
-      let lemmaText ← loopLemma names name lname params { calls with locals } l
+      let lemmaText ← loopLemma names name lname params { calls with locals, nested } l
       if !original then return [lemmaText]
       -- A pointer entry may call a direct function, so its loop also needs
       -- the owner lemma above. The direct theorem uses only the original IR.
       let directCalls := { calls with
-        locals, program := "originalIR", loops := directLoops,
+        locals, nested, program := "originalIR", loops := directLoops,
         defs := "originalIR" :: calls.defs.tail }
       let directText ← loopLemma names name ("original." ++ lname) params directCalls l
       return [lemmaText, directText]
@@ -1465,7 +1535,7 @@ def certify (files : List (String × String)) (cfg : Translate.Config)
       s!"theorem {lname} {binders} :\n" ++
       s!"    tolean.Go.IR.runIn (tolean.Go.IR.functions {code}) ⟨\"\", {Sexp.quote name}⟩ [{args}] =\n" ++
       s!"      some ({result}) := by\n" ++
-      s!"  {if loopSet.isEmpty then (if legacy then "go_link" else "go_deep_link") else if legacy then "go_loop_link" else "go_deep_loop_link"} [{", ".intercalate (code :: callees ++ encoders ++ loopSet)}]"
+      s!"  {if nested then (if loopSet.isEmpty then "go_nested_link" else "go_nested_loop_link") else if loopSet.isEmpty then (if legacy then "go_link" else "go_deep_link") else if legacy then "go_loop_link" else "go_deep_loop_link"} [{", ".intercalate (code :: callees ++ encoders ++ loopSet)}]"
     theorems := theorems.push <|
       s!"/-- `{name}` returns what the interpreter returns for the same call, in every order\nof evaluation `late`. -/\n" ++
       s!"theorem {valueName} (late : tolean.Go.Syntax.Expr → Bool) {binders} :\n" ++

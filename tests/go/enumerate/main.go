@@ -4,7 +4,7 @@
 // local alias, helper call, loop and writes, plus mixed reads in one loop
 // (mixed), branches without a loop (branches), appends to local literals
 // (appended), error values (errorValues), structs that hold structs
-// (structNests) and a few fixed shapes,
+// (structNests), the limits for their certificates (structLimits) and a few fixed shapes,
 // certifies it, and compiles every certificate that covers a function. It
 // exits non-zero on an unexpected rejection.
 //
@@ -542,6 +542,71 @@ add("Panic", fmt.Sprintf("func Q(a, b int) %s {\n\treturn Mk(a / b)\n}\n\nfunc F
 	return out
 }
 
+// structLimits covers names that are also struct types, and bodies on both
+// sides of the limits for functions that use a struct that holds a struct
+// (`nestedLimit`). A `Struct` case must keep its root. A `Nest` case may be
+// listed without a theorem, but its certificate file must still check, with
+// the theorem of `Keep`.
+func structLimits() []kase {
+var out []kase
+head := "package p\n\ntype Point struct {\n\tX, Y int\n}\n\ntype Segment struct {\n\tFrom, To Point\n}\n\nfunc Keep(n int) int {\n\treturn n + 1\n}\n\n"
+add := func(name, source string) {
+out = append(out, kase{name, source, []string{"F", "Keep"}})
+}
+add("StructTypeNames", head+"func F(Point, n int) int {\n\tSegment := Point * n\n\treturn Segment\n}\n")
+add("StructTypeNameZero", head+"func F(Point int) int {\n\tvar s Segment\n\treturn s.From.X + Point\n}\n")
+body := func(n int, branch string) string {
+var b strings.Builder
+for i := 1; i <= n; i++ {
+b.WriteString(strings.ReplaceAll(branch, "#", strconv.Itoa(i)))
+}
+return b.String()
+}
+for _, n := range []int{2, 8, 12, 24} {
+kind := "Struct"
+if n > 8 {
+kind = "Nest"
+}
+add(fmt.Sprintf("%sReads%d", kind, n), head+"func F(s []Segment, a Segment, i int) Segment {\n\tr := a\n"+body(n, "\tif r.From.X > i {\n\t\tr = s[#]\n\t}\n")+"\treturn r\n}\n")
+add(fmt.Sprintf("%sContinue%d", kind, n), head+"func F(s []Segment, a Segment, i int) Segment {\n\tr := a\n\tfor j := 0; j < i; j++ {\n"+body(n/2, "\t\tif r.From.X > # {\n\t\t\tcontinue\n\t\t}\n\t\tif r != s[j] {\n\t\t\tr = s[#]\n\t\t}\n")+"\t}\n\treturn r\n}\n")
+}
+for _, n := range []int{8, 24} {
+kind := "Struct"
+if n > 8 {
+kind = "Nest"
+}
+add(fmt.Sprintf("%sStraight%d", kind, n), head+"func F(s []Segment, a Segment, i int) Segment {\n\tr := a\n"+body(n, "\tr = s[i+#]\n\tr.From = s[#].To\n")+"\treturn r\n}\n")
+}
+for _, width := range []int{2, 8, 16, 32, 40} {
+var fields strings.Builder
+for i := 0; i < width; i++ {
+fmt.Fprintf(&fields, "\tF%d int\n", i)
+}
+leaf := "package p\n\ntype Leaf struct {\n" + fields.String() + "}\n\nfunc Keep(n int) int {\n\treturn n + 1\n}\n\n"
+two := leaf + "type S struct {\n\tA, B Leaf\n}\n\n"
+for _, n := range []int{1, 4, 8} {
+// A struct with more than 32 fields has no decoder, flat or not.
+if width > 32 {
+break
+}
+add(fmt.Sprintf("NestCompareW%dB%d", width, n), two+"func F(a S, i int) S {\n\tr := a\n\tvar z S\n"+body(n, "\tif r != z && r.A != a.B {\n\t\tr = z\n\t} else if r.A.F0 > # {\n\t\tr = a\n\t}\n")+"\treturn r\n}\n")
+}
+// A struct with more than 32 fields, one of which holds a struct.
+wide := "package p\n\ntype In struct {\n\tV int\n}\n\ntype S struct {\n" + fields.String() + "\tIn In\n}\n\nfunc Keep(n int) int {\n\treturn n + 1\n}\n\n"
+add(fmt.Sprintf("NestWide%d", width), wide+"func F(a S) int {\n\treturn a.F0 + a.In.V\n}\n")
+}
+for _, depth := range []int{5, 14} {
+var b strings.Builder
+b.WriteString("package p\n\ntype S0 struct {\n\tA, B int\n}\n\n")
+for i := 1; i <= depth; i++ {
+fmt.Fprintf(&b, "type S%d struct {\n\tA, B S%d\n}\n\n", i, i-1)
+}
+fmt.Fprintf(&b, "func Keep(n int) int {\n\treturn n + 1\n}\n\nfunc F(x S%d) int {\n\treturn x%s.B\n}\n", depth, strings.Repeat(".A", depth))
+add(fmt.Sprintf("NestTree%d", depth), b.String())
+}
+return out
+}
+
 // sequential varies the body cost independently of the number of iterations.
 func sequential() []kase {
 	var out []kase
@@ -926,7 +991,7 @@ func all() []kase {
 	out = append(out, appended()...)
 	out = append(out, errorValues()...)
 	out = append(append(append(append(append(append(append(out, mixed()...), branches()...), fixed...), comparisons()...), sequential()...), conditionLoops()...), scaling()...)
-	return append(append(append(out, reads()...), branchReads()...), structNests()...)
+	return append(append(append(append(out, reads()...), branchReads()...), structNests()...), structLimits()...)
 }
 
 type result struct {

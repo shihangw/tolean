@@ -330,9 +330,7 @@ structure, writes `{ p with X := e }` for the
 assignment and `decide (p = q)` for `p == q`. An embedded field, a field of
 another type, and a keyed literal in another order than the fields with a
 value that can panic keep the function on the string translation. So does
-`r.a.x = e`, which assigns a field inside a field, and a parameter or a local
-with the name of a struct type that another struct holds, because that name
-would hide the type in the output. The
+`r.a.x = e`, which assigns a field inside a field. The
 [record on nested structs](../decisions/2027-01-02-go-nested-structs.md)
 gives the rules. The [decision record](../decisions/2026-11-26-go-structs.md)
 gives the reasons, and the corpus package `structs` shows the output.
@@ -904,6 +902,14 @@ paths. The proof covers a local or a loop element that is a struct. A loop
 whose body calls a helper in each of thirteen branches still exhausts Lean's
 default heartbeat limit, and then Lean rejects its certificate
 ([#628](https://github.com/shihangw/tolean/issues/628)).
+
+A function that uses a struct that holds a struct has a theorem only within
+limits, because a proof that Lean rejects takes the other theorems with it.
+It may have at most 8 branches and 16 tests before a panic. Each such struct
+may have at most 64 fields of basic types in all and 32 of its own. A
+comparison counts more as the struct grows: with 16 such fields a function may
+make 4 comparisons. A function past these limits is translated, and the
+certificate lists it without a theorem.
 
 A theorem covers a function whose parameters and result are `int`, `int64`,
 `bool`, `string`, a struct of the package, or a slice of one of these or of
