@@ -1202,7 +1202,7 @@ private def safeRepeat (args : List Expr) : TM Bool := do
 /-- A rule for dropping a call, not its operands. Only `format` can
 invoke formatting methods. `floating` records a typed floating result. -/
 private inductive DropRule where
-  | total | floating | format | repeatString | pairs | mapper | predicate
+  | total | floating | bessel | format | repeatString | pairs | mapper | predicate
   | base | precision | complexPrecision | append | appendBase | appendPrecision | encode
   | quotient | remainder | rangeTable | ranges | rangeList
   | errorJoin | errorIs | errorAs | unwrap | asType
@@ -1216,9 +1216,10 @@ private def dropRules : List (String × DropRule × List String) := [
   ("math", .floating, ["Abs", "Acos", "Acosh", "Asin", "Asinh", "Atan", "Atan2", "Atanh", "Cbrt",
     "Ceil", "Copysign", "Cos", "Cosh", "Dim", "Erf", "Erfc", "Erfcinv", "Erfinv", "Exp", "Exp2",
     "Expm1", "FMA", "Float32frombits", "Float64frombits", "Floor", "Gamma", "Hypot", "Inf", "J0",
-    "J1", "Jn", "Ldexp", "Log", "Log10", "Log1p", "Log2", "Logb", "Max", "Min", "Mod", "NaN",
+    "J1", "Ldexp", "Log", "Log10", "Log1p", "Log2", "Logb", "Max", "Min", "Mod", "NaN",
     "Nextafter", "Nextafter32", "Pow", "Pow10", "Remainder", "Round", "RoundToEven", "Sin", "Sinh",
-    "Sqrt", "Tan", "Tanh", "Trunc", "Y0", "Y1", "Yn"]),
+    "Sqrt", "Tan", "Tanh", "Trunc", "Y0", "Y1"]),
+  ("math", .bessel, ["Jn", "Yn"]),
   ("math", .total, ["Float32bits", "Float64bits", "Frexp", "Ilogb", "IsInf", "IsNaN", "Lgamma",
     "Modf", "Signbit", "Sincos"]),
   ("strings", .total, ["Clone", "Compare", "Contains", "ContainsAny", "ContainsRune", "Count",
@@ -1317,6 +1318,11 @@ private def safeCall (rule : DropRule) (args : List Expr) : TM Bool := do
     let .selector _ (.ident _ q) fn := unparen (if rule == .mapper then x else y) | return false
     return (← stdImport q "unicode") && (← dropRule q fn) == some .total
   | .pairs => return args.length % 2 == 0
+  -- math/jn.go uses a recurrence with up to |n| steps. Unlike the counts
+  -- in strings.Replace and SplitN, the order is not capped by input length.
+  | .bessel => first fun order => do
+    let some n ← constantInt order | return false
+    return n.natAbs < 2 ^ 16
   | .repeatString => safeRepeat args
   | .append | .encode => first fun a => freshBytes a (rule == .encode)
   | .base | .appendBase =>
@@ -1363,7 +1369,8 @@ private def floatingOperand : Nat → Expr → TM Bool
       unless ← builtin n do return false
       return ["float32", "float64"].contains n ||
         (["min", "max"].contains n && (← args.anyM (floatingOperand fuel)))
-    | .call _ (.selector _ (.ident _ q) fn) _ false => return (← dropRule q fn) == some .floating
+    | .call _ (.selector _ (.ident _ q) fn) _ false =>
+      return [some .floating, some .bessel].contains (← dropRule q fn)
     | .unary _ op a => return ["+", "-"].contains op && (← floatingOperand fuel a)
     | .binary _ op a b => return ["+", "-", "*", "/"].contains op &&
         ((← floatingOperand fuel a) || (← floatingOperand fuel b))

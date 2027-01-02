@@ -566,6 +566,9 @@ example, an append by `strconv.AppendInt` needs a fresh destination and a
 constant base from 2 through 36. A call of `math/bits.Div64` needs constants
 that rule out division by zero and quotient overflow. A callback such as
 the one in `strings.Map` must be a known safe function of `unicode`.
+The order of `math.Jn` and `math.Yn` must be a constant from −65535 through
+65535. Both functions can take a number of steps proportional to the
+absolute value of the order.
 
 The output can omit `errors.Is`, `errors.As` and `errors.Unwrap` only when
 no user method can run. For example, `errors.Is(err, nil)` stops at the nil
