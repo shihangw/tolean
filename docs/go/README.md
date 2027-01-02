@@ -229,6 +229,37 @@ file in the same directory, and Lean must compile it. The corpus package
 `ledger` posts a double-entry journal entry, and `fees` computes the fee on
 a transfer with pure functions.
 
+### Proofs about signed integers
+
+The translator still writes `Int` with `Go.wrap64`. For proofs that use
+Lean's `Int64` or `Int32`, import `tolean.Go.IntOmega` in the proof file.
+The two tactics share the same rules. Both can use bounds on `Int` and
+`Nat`, including the length of a list.
+
+```lean
+import tolean.Go.IntOmega
+
+example (x : Int64) (h : x < Int64.maxValue) : x < x + 1 := by
+  int64_omega
+
+example : Int32.maxValue + 1 = Int32.minValue := by
+  int32_omega
+```
+
+The tactics account for overflow exactly. The first example needs the
+bound because adding one to the largest value gives the smallest value.
+Multiplication needs a constant factor. Division and remainder need a
+constant divisor. Signed division rounds toward zero. The tactics do not
+reason about bitwise operations or prove loop invariants by induction.
+If a proof needs more than six levels of case splits, split the goal first.
+
+The tactics also know the [length rule](../decisions/2027-01-02-go-int64.md#lengths).
+`tolean.Go.len xs` caps a list length at `Int64.maxValue`. Use `len32` for
+`Int32`. A length is never negative, and only the empty list has length
+zero. An index between zero and that length, excluding the upper bound,
+is valid without any assumption about the size of the list. To add lengths
+with `tolean.Go.len_append`, prove that the total fits first.
+
 ### What is proved
 
 A pure function takes and returns `int`, `int64`, `bool`, `string` and
