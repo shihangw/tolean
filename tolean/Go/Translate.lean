@@ -4157,7 +4157,9 @@ private partial def check (e : Expr) : W Unit := do
       if let some v ← lookupVar n then
         match ← kind v with
         | some (.star ..) => return ← derefCheck obj
-        | some (.structType ..) => return
+        -- An embedded pointer can be nil, and a field can come through it.
+        | some (.structType _ fields) =>
+          unless fields.any (fun (.mk _ names t _) => names.isEmpty && t matches .star ..) do return
         | t => if isBasic t then return
     note s s!"'{name}' is used through a value that could be nil"
   | .index s obj key => check obj; check key; indexCheck s obj key false
