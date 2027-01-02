@@ -1067,6 +1067,25 @@ def constFold? (e : Expr) : TM (Option (String × Ty)) := do
   | some (.bool b, _) => return some (toString b, .bool)
   | _ => fail e.span "this constant expression is not supported"
 
+/-- Go converts an untyped constant to the other operand's type ("Operators").
+A named integer constant has type Int in the output. Use its numeral in a
+byte operation so Lean gives it type UInt8 instead. -/
+def byteOperand (e : Expr) (code : String) (ty : Ty) : TM String := do
+  if ty == .int then
+    if let some (v, _) ← constFold? e then return v
+  return code
+
+/-- Go specification, "Integer overflow" and "IncDec statements". UInt8
+already wraps modulo 256. Only Int needs an explicit wrap. -/
+def localArithmetic (s : Span) (ty : Ty) (a op b : String) : TM String := do
+  let sym := (op.take 1).toString
+  match ← underlying ty with
+  | .byte => return s!"{a} {sym} {b}"
+  | .string =>
+    unless op == "+=" do fail s s!"the operator '{op}' is not supported on strings"
+    return s!"{a} ++ {b}"
+  | _ => return s!"Go.wrap64 ({a} {sym} {b})"
+
 mutual
 
 /-- A pure expression, and its type. Calls with effects are refused here;
@@ -1140,7 +1159,9 @@ partial def transExpr (e : Expr) : TM (String × Ty) := do
     let (x, t) ← transExpr arg
     match op with
     | "!" => return (s!"(!{x})", .bool)
-    | "-" => return (s!"(Go.wrap64 (-{x}))", t)
+    | "-" =>
+      if (← underlying t) == .byte then return (s!"(-{x})", t)
+      return (s!"(Go.wrap64 (-{x}))", t)
     | _ => fail s s!"the operator '{op}' is not supported"
   | .binary s op lhs rhs => do
     if let some folded ← constFold? e then return folded
@@ -1166,12 +1187,21 @@ partial def transExpr (e : Expr) : TM (String × Ty) := do
     if op == "==" || op == "!=" then equalityGuard s lhs rhs ta tb
     if op == "!=" && tb == .nil then return (s!"({a}).isSome", .bool)
     if op == "==" && tb == .nil then return (s!"({a}).isNone", .bool)
-    if op == "==" || op == "!=" then return (s!"({a} {op} {b})", .bool)
-    if compareOps.contains op then return (s!"(decide ({a} {op} {b}))", .bool)
+    if compareOps.contains op then
+      let a ← if (← underlying tb) == .byte then byteOperand lhs a ta else pure a
+      let b ← if (← underlying ta) == .byte then byteOperand rhs b tb else pure b
+      if op == "==" || op == "!=" then return (s!"({a} {op} {b})", .bool)
+      return (s!"(decide ({a} {op} {b}))", .bool)
     let t := if ta == .int then ta else tb
     if arithOps.contains op then
       match ← underlying t with
-      | .int => return (s!"(Go.wrap64 ({a} {op} {b}))", t)
+      | .int =>
+        -- This also covers ++ and op= on fields and slice elements. The
+        -- other operand can be a byte even when the literal looks like Int.
+        if (← underlying ta) == .string then fail s "string concatenation needs two strings"
+        if (← underlying ta) == .byte then return (s!"({a} {op} {← byteOperand rhs b tb})", ta)
+        if (← underlying tb) == .byte then return (s!"({← byteOperand lhs a ta} {op} {b})", tb)
+        return (s!"(Go.wrap64 ({a} {op} {b}))", t)
       | .string => if op == "+" then return (s!"({a} ++ {b})", t) else fail s "not supported"
       | _ => fail s s!"the operator '{op}' is not supported on this type"
     fail s s!"the operator '{op}' is not supported"
@@ -2084,6 +2114,22 @@ def clauseBody (ss : List Stmt) : TM (List Stmt) :=
   | .ok ss => pure ss
   | .error sp => fail sp "this 'break' in a switch is not supported, because code after it still has to run"
 
+/-- Lean 4.30's legacy do elaborator can infer the wrong result type for
+an early return in a loop match after a local declaration in a branch
+(#619). Use the new elaborator only for the enclosing definition. Look
+at the emitted indentation: a Go block need not start a Lean block.
+Keep bindings in the current branch and all enclosing branches. -/
+private def loopElaborator (depth : Nat) (lines : List String) : String := Id.run do
+  let mut bound := []
+  for line in lines do
+    let stmt := line.trimAsciiStart
+    let col := line.utf8ByteSize - stmt.utf8ByteSize
+    bound := bound.filter (· ≤ col)
+    if col > 2 * depth && stmt.startsWith "let " then bound := col :: bound
+    if stmt.startsWith "match (← " && !bound.isEmpty then
+      return "set_option backward.do.legacy false in\n"
+  return ""
+
 mutual
 
 partial def transStmts (mode : Mode) (depth : Nat) (ss : List Stmt) : TM (List String) := do
@@ -2170,8 +2216,7 @@ partial def transStmt (mode : Mode) (depth : Nat) (st : Stmt) : TM (List String)
     match target with
     | .ident _ n =>
       let some l ← lookupLocal n | fail s s!"unknown name '{n}'"
-      let sym := if op == "++" then "+" else "-"
-      return [indent depth s!"{l.lean} := Go.wrap64 ({l.lean} {sym} 1)"]
+      return [indent depth s!"{l.lean} := {← localArithmetic s l.ty l.lean op "1"}"]
     | _ => fail s "only a local can be incremented"
   | .decl s (.mk _ "var" specs) =>
     let mut out := []
@@ -2217,6 +2262,7 @@ partial def transStmt (mode : Mode) (depth : Nat) (st : Stmt) : TM (List String)
       let conds ← (es.getD []).mapM fun e => do
         let (c, ct) ← transExpr e
         equalityGuard e.span tag e tagTy ct
+        let c ← if (← underlying tagTy) == .byte then byteOperand e c ct else pure c
         return s!"{tagName} == {c}"
       if conds.length > 1 && (!(← get).panicKinds.isEmpty || (← get).sawCall) then
         fail s "a case with several values cannot index or call a function that can panic"
@@ -2431,9 +2477,10 @@ partial def transAssign (depth : Nat) (s : Span) (op : String) (lhs rhs : List E
     match lhs, rhs with
     | [.ident _ n], [r] =>
       let some loc ← lookupLocal n | fail s s!"unknown name '{n}'"
-      let (v, _) ← transExpr r
+      let (v, ty) ← transExpr r
       if arithOps.contains sym then
-        return [indent depth s!"{loc.lean} := Go.wrap64 ({loc.lean} {sym} {v})"]
+        let rhs ← if (← underlying loc.ty) == .byte then byteOperand r v ty else pure v
+        return [indent depth s!"{loc.lean} := {← localArithmetic s loc.ty loc.lean op rhs}"]
       fail s s!"the operator '{op}' is not supported"
     | _, _ => fail s s!"'{op}' takes one local"
 
@@ -2529,7 +2576,7 @@ partial def transRange (mode : Mode) (depth : Nat) (s : Span) (op : Option Strin
     indent 1 s!"| _, [], {", ".intercalate ws} => pure (.inl {tupleOf ws})"
   let consHead := indent 1 s!"| {idx}, {elem} :: {restName}{String.join (ws.map (", " ++ ·))} => do"
   let rebinds := ws.map fun w => indent 2 s!"let mut {w} := {w}"
-  let defText := "\n".intercalate ([header, nilCase, consHead] ++ rebinds ++ bodyLines ++ tail)
+  let defText := loopElaborator 2 bodyLines ++ "\n".intercalate ([header, nilCase, consHead] ++ rebinds ++ bodyLines ++ tail)
   modify fun st => { st with aux := st.aux.push defText, scopes := savedScopes, used := savedUsed ++ st.used }
   -- The call, and the locals it changed.
   let resultName ← freshName "loop"
@@ -2727,7 +2774,7 @@ def transFunc (f : FuncDef) : TM String := do
     | none => leanName f.name
   let aux := (← get).aux
   modify fun s => { s with aux := #[], locals := [] }
-  let defText := s!"{methodMark (← get).pkg f}def {name} {sigma}{" ".intercalate params.toList} : {monad} := {open_}\n" ++
+  let defText := loopElaborator 1 lines ++ s!"{methodMark (← get).pkg f}def {name} {sigma}{" ".intercalate params.toList} : {monad} := {open_}\n" ++
     "\n".intercalate (rebinds ++ lines)
   return "\n\n".intercalate (aux.toList ++ [defText])
 
