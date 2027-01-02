@@ -89,37 +89,46 @@ as a parameter follows its own rules, given below.
 
 Go also computes every variable that no root reaches, including `var _ = …`,
 and runs every `init` function, before any root can run. The output leaves
-them out, so the translation looks into them, and into the functions of the
-package that they call. It follows no values: it only knows how each variable
-is declared and whether code assigns it.
+them out. Tolean looks at this code by its form alone. It does not follow
+values, calls or loops.
 
-Tolean refuses the package when this code fails each time the package starts.
-Such code always runs, and it calls `panic`, `os.Exit` or `log.Fatal`, has a
-loop that cannot end, calls itself without a condition, divides by a constant
-zero, indexes outside a literal or an array, gives `make` a constant size out
-of range, gives `regexp.MustCompile` an invalid constant pattern, or indexes,
-writes through or calls a variable that is nil because nothing assigns it.
-Code under a condition, in a loop, after a `return`, or in a function with
-`defer` does not always run. The rule above for reached variables still
-applies: code that can change one of them is refused.
+Tolean refuses the package when this code fails each time the package starts,
+in two cases. An `init` function calls `panic`, `os.Exit` or `log.Fatal` as a
+statement that is certainly reached: at the top level of its body, after only
+statements of the silent kind. Or a constant index or slice bound is outside a
+literal that the same expression writes, as in `[]int{1}[5]`. The rule above
+for reached variables still applies: code that can change one of them is
+refused.
 
-Where this code may fail, Tolean translates the package and prints a warning:
-it assumes that this part of initialization finishes normally. Examples are
-`if err != nil { panic(err) }`, `os.Args[0]`, a type assertion, a call of
-another library such as `flag.String` or `sql.Open`, a call of a function
-value or of a method on an unknown type, a goroutine, and a loop that may not
-end. The output has each assumption in a comment after its first line, and the
-chain manifest has it as a trusted node of kind `assumption`, so
-`tolean chain trust` lists it. One comment gives up to five places of a
-variable or `init` function.
+Tolean is silent about these forms, which cannot fail:
 
-Tolean is silent about what it can show to be safe, such as `errors.New`,
-`fmt.Errorf` of plain values, literals, `make`, a valid regular expression,
-filling a map in `init`, and filling a table in a counted or `range` loop.
+- literals, constants and reads of variables
+- composite literals of such forms, with map keys of a basic or pointer type
+- function literals that are not called, and method expressions of the
+  package's types
+- conversions between basic types, and `(*T)(nil)`
+- `make` with constant sizes below 2²⁴, `new` of a type, `len`, `cap` and
+  `append`
+- operators that cannot panic: division and shifts by a suitable constant, and
+  `==` with a constant or `nil`
+- `errors.New`, `fmt.Errorf` and `fmt.Sprint` of literals and errors, and the
+  other library calls that Tolean can leave out elsewhere
+- `regexp.MustCompile` of a constant pattern with only plain characters,
+  simple classes, groups, `?*+|^$` and escaped punctuation
+- in an `init` function: assignments to variables, `if` and `else`, and
+  writes to a package map that a literal or `make` in its own declaration
+  makes, if no code assigns the variable again
+
+For everything else, Tolean translates the package and prints a warning: it
+assumes that this part of initialization finishes normally. This covers every
+loop and every call of a function of the package, so a table that a loop fills
+and registration through a function give a warning. The output has each
+assumption in a comment after its first line, and the chain manifest has it as
+a trusted node of kind `assumption`, so `tolean chain trust` lists it. One
+comment gives up to five places of a variable or `init` function.
 
 The check does not look into imported packages. In a project, each package
-that Tolean translates gets this check. It does not read a body that has Go
-that Tolean does not parse, such as a `go` statement, and warns about it.
+that Tolean translates gets this check.
 
 
 A struct can embed another struct. The embedded field has the name of its
