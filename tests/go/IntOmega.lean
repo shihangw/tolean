@@ -187,6 +187,38 @@ theorem powWrap : (2^64 : Int64) = 0 := by int64_omega
 
 theorem digitsNonneg (x : Int64) (h : 0 ≤ x) : 0 ≤ x % 10 + x / 10 % 10 := by int64_omega
 
+theorem mapTake (xs : List Int64) (f : Int64 → Int64) :
+    len (xs.map f) = len xs ∧ len (xs.take 3) ≤ 3 := by int64_omega
+
+theorem invariant (i n : Int64) (h0 : 0 ≤ i) (h : i < n) :
+    0 ≤ i ∧ i ≤ n ∧ 0 < i + 1 ∧ i + 1 ≤ n ∧ n - i > 0 ∧ i < i + 1 ∧ 0 < n ∧ -1 < i := by int64_omega
+
+theorem signAndBound (a b c d e f : List Int) (ha : len a ≤ 10) (_hb : len b ≤ 10) (_hc : len c ≤ 10)
+    (_hd : len d ≤ 10) (_he : len e ≤ 10) (_hf : len f ≤ 10) (x : Int64) (hx : x ≠ 0) :
+    (x < 0 ∨ 0 < x) ∧ len a ≤ 10 := by int64_omega
+
+theorem decode (a b c : Int64) (ha : 0 ≤ a) (ha2 : a ≤ 9)
+    (hb : 0 ≤ b) (hb2 : b ≤ 9) (hc : 0 ≤ c) (hc2 : c ≤ 9) :
+    (a * 100 + b * 10 + c) / 10 % 10 = b := by int64_omega
+
+theorem decimal (n : Int64) (h : 0 ≤ n) (h2 : n < 1000) :
+    n / 100 * 100 + n / 10 % 10 * 10 + n % 10 = n := by int64_omega
+
+theorem clock (t : Int64) (h : 0 ≤ t) (h2 : t < 86400) :
+    t / 3600 * 3600 + t / 60 % 60 * 60 + t % 60 = t := by int64_omega
+
+theorem byteLe (c : UInt8) (hc : 48 ≤ c) : 48 ≤ c.toNat := by int64_omega
+
+theorem byteEq (c : UInt8) (hc : c = 48) : 48 ≤ c.toNat := by int64_omega
+
+theorem byteLt (c : UInt8) (hc : c < 48) : c.toNat < 48 := by int64_omega
+
+theorem sliceLength (xs : List Int64) (h : 0 < sliceLen xs) : 0 < xs.length := by int64_omega
+
+theorem shorter (xs : List Int64) : len xs.dropLast ≤ len xs := by int64_omega
+
+theorem truePart (a : Int64) : 0 ≤ a ↔ True ∧ 0 ≤ a := by int64_omega
+
 -- Use the length of replicate, never the elements. All the hypotheses of
 -- the length rules hold together one element below the cap. The result of
 -- appending one element reaches the cap exactly.
@@ -265,6 +297,8 @@ run_cmd do
       ``natBound, ``byteNat, ``byteInc, ``byteInt, ``letGoal, ``letLocal,
       ``limit32, ``natWords, ``natLengths, ``powWrap, ``digitsNonneg, ``witnesses,
       ``witnesses32, ``oversized,
+      ``mapTake, ``invariant, ``signAndBound, ``decode, ``decimal, ``clock, ``byteLe,
+      ``byteEq, ``byteLt, ``sliceLength, ``shorter, ``truePart,
       ``len_eq_zero, ``len_nonneg, ``len_le_length, ``len_of_le, ``len_index, ``len_map,
       ``len_append, ``len_append_singleton, ``len_cons, ``len32_eq_zero, ``len32_nonneg,
       ``len32_le_length, ``len32_of_le, ``len32_index, ``len32_map, ``len32_append,

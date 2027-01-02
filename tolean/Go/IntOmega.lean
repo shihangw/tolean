@@ -127,7 +127,8 @@ private def solve (depth : Nat) (m : MetaProblem) : OmegaM Expr := do
 private def finish (depth : Nat) : TacticM Unit := liftMetaFinishingTactic fun g => do
   let some g ← g.falseOrByContra | return ()
   g.withContext do
-    let facts := (← getLocalHyps).toList
+    -- Omega prepends cases. Try the hypotheses before the added range facts.
+    let facts := (← getLocalHyps).toList.reverse
     let proof ← OmegaM.run (solve depth { facts }) {}
     g.assign (← mkAuxTheorem (← g.getType) proof (zetaDelta := true))
 
@@ -144,8 +145,7 @@ private def unsupported (e : Expr) : Bool :=
   | (``HAnd.hAnd, _) | (``HOr.hOr, _) | (``HXor.hXor, _) => e.getAppNumArgs == 6
   | _ => false
 
-private def run (name : String) : TacticM Unit := focus do
-  evalTactic (← `(tactic| intros))
+private def runPart (name : String) : TacticM Unit := do
   let original ← withMainContext do
     return #[← getMainTarget] ++ (← (← getLocalHyps).mapM fun h => do inferType h)
   evalTactic (← `(tactic| (
@@ -154,10 +154,11 @@ private def run (name : String) : TacticM Unit := focus do
       Bool.and_eq_false_iff, Bool.or_eq_false_iff, Bool.not_eq_false',
       decide_eq_true_eq, decide_eq_false_iff_not, true_eq_decide_iff, false_eq_decide_iff,
       beq_iff_eq, bne_iff_ne, beq_eq_false_iff_ne, bne_eq_false_iff_eq,
-      ne_eq, gt_iff_lt, ge_iff_le, stringLen, stringLen32,
+      ne_eq, gt_iff_lt, ge_iff_le, stringLen, stringLen32, sliceLen,
+      UInt8.le_iff_toNat_le, UInt8.lt_iff_toNat_lt, ← UInt8.toNat_inj, UInt8.toNat_ofNat,
       ← List.length_eq_zero_iff, length64, length32,
       List.length_map, List.length_append, List.length_nil, List.length_cons, List.length_replicate,
-      List.length_set, List.length_reverse, List.length_range, List.length_take, List.length_drop,
+      List.length_set, List.length_reverse, List.length_range, List.length_take, List.length_drop, List.length_dropLast,
       ← Int64.toInt_inj, ← Int32.toInt_inj,
       Int64.lt_iff_toInt_lt, Int64.le_iff_toInt_le, Int32.lt_iff_toInt_lt, Int32.le_iff_toInt_le,
       pow64, pow32, min64, max64, min32, max32, Int.ofNat_eq_natCast, Int64.toNatClampNeg, Int32.toNatClampNeg,
@@ -176,7 +177,8 @@ private def run (name : String) : TacticM Unit := focus do
     liftMetaTactic fun g => return [← ranges g]
     evalTactic (← `(tactic| (
       simp -failIfUnchanged only [Int.reduceLE, ↓reduceIte] at *
-      all_goals simp -failIfUnchanged (disch := word_bound) only [Int.bmod_eq_of_le] at *
+      all_goals simp -failIfUnchanged (disch := word_bound) only [Int.bmod_eq_of_le,
+        Int.tdiv_eq_ediv_of_nonneg, Int.tmod_eq_emod_of_nonneg] at *
       all_goals simp -failIfUnchanged only [wrap64, wrap32, Int.tmod_def, trunc] at *)))
   unless (← getGoals).isEmpty do
     try finish 6
@@ -188,6 +190,13 @@ private def run (name : String) : TacticM Unit := focus do
           | _ => "bitwise operations are not supported"
         throwError "{name}: {why} in {term}"
       throwError "{name}: {e.toMessageData}"
+
+-- Split postconditions before negating them. Each part gets its own case budget.
+private def run (name : String) : TacticM Unit := focus do
+  evalTactic (← `(tactic| repeat' first | apply And.intro | apply Iff.intro | exact True.intro | intro))
+  for g in ← getGoals do
+    setGoals [g]
+    runPart name
 
 /-- Prove linear arithmetic with exact signed overflow on `Int64` and `Int32`. -/
 elab "int64_omega" : tactic => run "int64_omega"
