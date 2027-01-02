@@ -38,7 +38,7 @@ func TestScalingFamilies(t *testing.T) {
 			required++
 		}
 	}
-	if len(all()) != 1756 || required != 487 {
+	if len(all()) != 1764 || required != 495 {
 		t.Fatalf("got %d total cases and %d required roots", len(all()), required)
 	}
 }

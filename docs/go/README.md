@@ -900,9 +900,10 @@ panic, helper calls inside arms, and one through three sequential loops,
 each with one through ten branches. A long body like these is proved
 [one statement at a time](../decisions/2026-12-21-go-statement-joins.md), so
 the cost of the proof grows with its length and not with its number of
-paths. That proof does not cover a local or a loop element that is a struct.
-A long body with one can still exhaust Lean's default heartbeat limit, and
-then Lean rejects its certificate.
+paths. The proof covers a local or a loop element that is a struct. A loop
+whose body calls a helper in each of thirteen branches still exhausts Lean's
+default heartbeat limit, and then Lean rejects its certificate
+([#628](https://github.com/shihangw/tolean/issues/628)).
 
 A theorem covers a function whose parameters and result are `int`, `int64`,
 `bool`, `string`, a struct of the package, or a slice of one of these or of

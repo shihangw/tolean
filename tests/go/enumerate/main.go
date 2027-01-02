@@ -526,7 +526,18 @@ func structNests() []kase {
 		add("ElemEq", fmt.Sprintf("func F(xs []%s, x %s, i int) bool {\n\treturn xs[i] == x\n}\n", t, t))
 		add("Range", fmt.Sprintf("func F(xs []%s) int {\n\ts := 0\n\tfor _, x := range xs {\n\t\ts += x%s\n\t}\n\treturn s\n}\n", t, leaf))
 		add("Meth", fmt.Sprintf("func (s S0) Get() int {\n\treturn s.V\n}\n\nfunc F(x %s) int {\n\treturn x%s.Get()\n}\n", t, strings.Repeat(".In", depth)))
-		add("Panic", fmt.Sprintf("func Q(a, b int) %s {\n\treturn Mk(a / b)\n}\n\nfunc F(a, b int) int {\n\tx := Q(a, b)\n\treturn x%s\n}\n", t, leaf))
+		// Branches that assign a struct local, each under a condition with
+// `||`, are proved one statement at a time.
+for _, branches := range []int{5, 8} {
+var b strings.Builder
+b.WriteString("func F(n int) int {\n\tx := Mk(n)\n\ty := x\n\ts := 0\n")
+for i := 1; i <= branches; i++ {
+fmt.Fprintf(&b, "\tif x != y || x%s > %d {\n\t\tx = Mk(x%s + %d)\n\t\ts += x%s\n\t}\n", leaf, i, leaf, i, leaf)
+}
+b.WriteString("\treturn s\n}\n")
+add("Joins"+strconv.Itoa(branches), b.String())
+}
+add("Panic", fmt.Sprintf("func Q(a, b int) %s {\n\treturn Mk(a / b)\n}\n\nfunc F(a, b int) int {\n\tx := Q(a, b)\n\treturn x%s\n}\n", t, leaf))
 	}
 	return out
 }

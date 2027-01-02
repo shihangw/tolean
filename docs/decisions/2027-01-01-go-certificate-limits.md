@@ -40,4 +40,6 @@ A loop whose body calls a helper in each branch still runs out of heartbeats
 at thirteen such branches. `go_join` still does not cover a local that is a
 struct. For example, four conditional reads followed by a branch that sets a
 struct local are admitted and rejected, as before this change.
-[#628](https://github.com/shihangw/tolean/issues/628) tracks both limits.
+[#628](https://github.com/shihangw/tolean/issues/628) tracks both limits. A
+[later record](2027-01-02-go-nested-structs.md) lets `go_join` cover a local
+that is a struct.

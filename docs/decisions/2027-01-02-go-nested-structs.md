@@ -36,12 +36,26 @@ The output names the type of a field in the zero value, as in
 type in Lean. So the proved path refuses such a name when `Inner` is the type
 of a field, and the string translation writes the function.
 
+## Long bodies with struct locals
+
+A newly admitted function whose proof Lean rejects takes the other theorems
+of its file with it. So we looked for such a function among structs that
+branches assign, and found that five branches with `||` in their conditions
+were enough. Flat structs and `int` locals failed in the same way.
+
+`go_join`, which proves a long body one statement at a time, had two gaps.
+It had no encoder for a struct, so it left every struct local to the older
+proof, whose cost grows with the number of paths. It now uses the encoder
+and the decoder that the certificate defines for the struct. It also could not
+use a condition after it had rewritten a variable that the condition names.
+It now asks `omega` before it gives up. We added no limit on admission.
+
 ## Limits
 
 Certificates have the limits that they have for flat structs. For example, a
 function with loops and struct locals gets a certificate only in the shapes
-the [guide](../go/README.md) lists, and a long body with struct locals can
-exceed Lean's heartbeat limit.
+the [guide](../go/README.md) lists, and a long loop body that calls a helper in
+each branch can exceed Lean's heartbeat limit.
 
 The theorem that relates the two interpreters, `Proof/RunCall.lean`, still
 covers only fields of basic types.

@@ -576,6 +576,8 @@ macro_rules
         go_construct, bindState_nil, bindState_cons, tolean.IR.IntOp.apply,
         tolean.IR.Order.apply, tolean.IR.Division.apply, tolean.Go.Eval.eqVal,
         tolean.Go.Eval.eqFields_nil, tolean.Go.Eval.eqFields_cons, tolean.Go.Eval.eqBasic,
+        tolean.Go.Eval.eqField_int, tolean.Go.Eval.eqField_bool, tolean.Go.Eval.eqField_str,
+        tolean.Go.Eval.eqField_strct,
         tolean.Go.Eval.fieldOf, tolean.Go.Eval.tupleVal,
         tolean.Go.Eval.untuple, tolean.Go.Eval.bindings, tolean.Go.Eval.pushAll,
         tolean.Go.after, encExcept_ite, encExcept_ok, encExcept_error, imp_le_iff,
