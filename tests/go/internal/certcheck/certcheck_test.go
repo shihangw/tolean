@@ -88,3 +88,33 @@ func TestLeanError(t *testing.T) {
 		}
 	}
 }
+
+func TestHashFollowsLink(t *testing.T) {
+	sources, root := t.TempDir(), t.TempDir()
+	write := func(path, text string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(filepath.Join(root, "lean-toolchain"), "test")
+	write(filepath.Join(root, ".lake/build/bin/tolean"), "test")
+	if err := os.Symlink(sources, filepath.Join(root, "tolean")); err != nil {
+		t.Fatal(err)
+	}
+	hash := func(tactic string) string {
+		t.Helper()
+		write(filepath.Join(sources, "Tactic.lean"), tactic)
+		h, err := hashTolean(root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(h)
+	}
+	if hash("-- one") == hash("-- two") {
+		t.Fatal("a changed tactic behind a link keeps the hash")
+	}
+}

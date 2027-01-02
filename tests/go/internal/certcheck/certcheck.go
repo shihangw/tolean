@@ -18,6 +18,36 @@ var fingerprint struct {
 	err   error
 }
 
+// hashTolean hashes what decides whether Lean accepts a certificate. A check
+// can run in a copy where `tolean` is a symbolic link. WalkDir does not follow
+// one, so the hash would miss every change of a tactic.
+func hashTolean(root string) ([]byte, error) {
+	h := sha256.New()
+	for _, path := range []string{"lean-toolchain", ".lake/build/bin/tolean"} {
+		b, err := os.ReadFile(filepath.Join(root, path))
+		if err != nil {
+			return nil, err
+		}
+		h.Write(b)
+	}
+	sources, err := filepath.EvalSymlinks(filepath.Join(root, "tolean"))
+	if err != nil {
+		return nil, err
+	}
+	err = filepath.WalkDir(sources, func(path string, d os.DirEntry, err error) error {
+		if err != nil || d.IsDir() || !strings.HasSuffix(path, ".lean") {
+			return err
+		}
+		b, err := os.ReadFile(path)
+		if err == nil {
+			h.Write([]byte(path))
+			h.Write(b)
+		}
+		return err
+	})
+	return h.Sum(nil), err
+}
+
 // Compile checks the translation before the certificate. Only certificate
 // rejection may match an expected failure. Successful checks cache both oleans.
 // leanError matches an error that Lean reports, such as `error:` or, with
@@ -25,29 +55,7 @@ var fingerprint struct {
 var leanError = regexp.MustCompile(`: error(\([a-zA-Z.]+\))?:`)
 
 func Compile(root, module, cert, issue string) error {
-	fingerprint.Do(func() {
-		h := sha256.New()
-		for _, path := range []string{"lean-toolchain", ".lake/build/bin/tolean"} {
-			b, err := os.ReadFile(filepath.Join(root, path))
-			if err != nil {
-				fingerprint.err = err
-				return
-			}
-			h.Write(b)
-		}
-		fingerprint.err = filepath.WalkDir(filepath.Join(root, "tolean"), func(path string, d os.DirEntry, err error) error {
-			if err != nil || d.IsDir() || !strings.HasSuffix(path, ".lean") {
-				return err
-			}
-			b, err := os.ReadFile(path)
-			if err == nil {
-				h.Write([]byte(path))
-				h.Write(b)
-			}
-			return err
-		})
-		fingerprint.value = h.Sum(nil)
-	})
+	fingerprint.Do(func() { fingerprint.value, fingerprint.err = hashTolean(root) })
 	if fingerprint.err != nil {
 		return fingerprint.err
 	}
