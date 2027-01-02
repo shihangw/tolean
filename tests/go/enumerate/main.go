@@ -802,6 +802,34 @@ func errorValues() []kase {
 			}
 		}
 	}
+	// The most branches of each kind that the size limit admits. The proof
+	// must not take one path for each combination of them.
+	const pair, newError = "(int, error)", `import "errors"` + "\n"
+	for _, c := range []struct {
+		name               string
+		count              int
+		before, result     string
+		start, branch, end string
+	}{
+		{"Return", 15, "", "error", "", "if p# {return e}", "return nil"},
+		{"ReturnNew", 11, newError, "error", "", `if p# {return errors.New("#")}`, "return e"},
+		{"Set", 10, "", "error", "var r error", "if p# {r = e}", "return r"},
+		{"Clear", 11, "", "error", "", "if p# {e = nil}", "return e"},
+		{"ReturnPair", 8, "", pair, "", "if p# {return #, e}", "return n, nil"},
+		{"ReturnNewPair", 7, newError, pair, "", `if p# {return #, errors.New("#")}`, "return n, nil"},
+		{"ReturnPanic", 2, "", pair, "", "if p# {return 8/n, e}", "return n, nil"},
+		{"SetPair", 5, newError, pair, "x := 0", "if p# {\nx = #\ne = errors.New(\"#\")\n}", "return x, e"},
+		{"ReturnCall", 7, "func H(e error) error {return e}\n", "error", "", "if p# {return H(e)}", "return nil"},
+		{"Chain", 1, "func H(n int, b bool, e error) (int, error) {\nif b {return 0, e}\nreturn n, nil\n}\n", pair, "s := 0",
+			"v#, e# := H(n, p#, e)\nif e# != nil {return s, e#}\ns += v#", "return s, nil"},
+	} {
+		body, params := c.start+"\n", "n int, e error"
+		for n := 0; n < c.count; n++ {
+			body += strings.ReplaceAll(c.branch, "#", strconv.Itoa(n)) + "\n"
+			params += fmt.Sprintf(", p%d bool", n)
+		}
+		add(fmt.Sprintf("Many%s%d", c.name, c.count), fmt.Sprintf("%sfunc F(%s) %s {\n%s%s\n}\n", c.before, params, c.result, body, c.end))
+	}
 	return out
 }
 
