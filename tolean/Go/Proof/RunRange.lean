@@ -283,7 +283,8 @@ def bothBody (q : Eval.Program) (f : Nat) (sb sr sy sx s₁ : Span) (y x s : Str
   | .normal env' => Eval.exec q f env' ss
 
 theorem bothBody_eq (q : Eval.Program) (f : Nat) (sb sr sy sx s₁ : Span) {y x s : String}
-    (ss : List Stmt) (hy : y ≠ s) {vs : List Eval.Val} (hE : E.lookup s = some (.slice vs)) {i : Nat}
+    (ss : List Stmt) (hy : y ≠ s) {vs : List Eval.Val} (hE : E.lookup s = some (.slice vs))
+    (hr : Readable (.slice vs)) {i : Nat}
     {v : Eval.Val} (hi : vs[i]? = some v) :
     bothBody q f sb sr sy sx s₁ y x s ss ((y, .int i) :: E) =
       Eval.exec q f ((x, v) :: (y, .int i) :: E) ss := by
@@ -292,8 +293,10 @@ theorem bothBody_eq (q : Eval.Program) (f : Nat) (sb sr sy sx s₁ : Span) {y x 
   rw [Eval.execStmt]
   simp only [Eval.AssignKind.ofString?]
   rw [Eval.eval, Eval.inOrder_late, Eval.both_then, Eval.eval, Eval.eval]
-  simp [Eval.evalIdent, List.lookup_cons, beq_eq_false_iff_ne.mpr (Ne.symm hy), hE, Core.Res.ok,
-    Core.Res.andThen, Eval.indexString, hlt, Eval.withValue]
+  have he : (List.lookup s ((y, Eval.Val.int i) :: E)) = some (.slice vs) := by
+    simp [List.lookup_cons, beq_eq_false_iff_ne.mpr (Ne.symm hy), hE]
+  rw [Eval.inOrder_toProgram, hr.evalIdent q he]
+  simp [Eval.evalIdent, Core.Res.ok, Core.Res.andThen, Eval.indexString, hlt, Eval.withValue]
 
 theorem start_both {q : Eval.Program} {f : Nat} {Γ : Ctx} {R : Env} {sb sr sy sx s₁ : Span}
     {ss : List Stmt} {y x s : String} {k : Kind} {u int : Ty} {vs : List Eval.Val}
@@ -311,7 +314,7 @@ theorem start_both {q : Eval.Program} {f : Nat} {Γ : Ctx} {R : Env} {sb sr sy s
   obtain ⟨hd, s'⟩ := st.block.new h1 h2 hv (HoldsScalar.holds (k := .int) hint)
   obtain ⟨hd', s''⟩ := s'.new h3 h4 (hx.mono (.of_prefix (List.prefix_append _ _))) h.elem.holds
   refine ⟨_, _, _, ?_, ⟨_, s''⟩, by simp [visible_cons h.elem.holds.ne_nil, visible_cons]; omega,
-    bothBody_eq q f sb sr sy sx s₁ ss hys hE (List.getElem?_eq_getElem hi)⟩
+    bothBody_eq q f sb sr sy sx s₁ ss hys hE (.slice h.elems.readable) (List.getElem?_eq_getElem hi)⟩
   have hae := (hx.same h.elem.holds).1
   simp [roundHead, hw, ofRes, bind_apply, assignAll, defaultType_scalar (k := .int) hint, assignable_index hint,
     ofOption, hd, hd', hae, defaultType_scalar h.elem, List.lookup_cons,

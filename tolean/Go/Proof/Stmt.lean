@@ -1167,15 +1167,16 @@ theorem changes_mem {s : Stmt} : ∀ {ss : List Stmt}, s ∈ ss → ∀ k, k ∈
     · exact .inl hk
     · exact .inr (changes_mem hs k hk)
 
-/-- Two loops whose steps agree run alike. -/
-theorem execLoop_congr {σ v r : Type} {body body' : σ → Option (tolean.Core.Loop.Outcome σ r)}
-    {bnd bnd' : v → σ → Option σ} {leave : σ → σ → Option σ}
-    (h : ∀ x e, (bnd x e).bind body = (bnd' x e).bind body') :
-    ∀ (env : σ) (xs : List v), tolean.Core.Loop.execLoop body bnd leave env xs =
-      tolean.Core.Loop.execLoop body' bnd' leave env xs
+/-- The steps need to agree only on the integer items of a counted loop. -/
+theorem execLoop_congr {σ r : Type} {body body' : σ → Option (tolean.Core.Loop.Outcome σ r)}
+    {bnd bnd' : Val → σ → Option σ} {leave : σ → σ → Option σ}
+    (h : ∀ x e, (bnd (.int x) e).bind body = (bnd' (.int x) e).bind body') :
+    ∀ (env : σ) (xs : List Int), tolean.Core.Loop.execLoop body bnd leave env (xs.map .int) =
+      tolean.Core.Loop.execLoop body' bnd' leave env (xs.map .int)
   | _, [] => rfl
   | env, x :: xs => by
     have hx := h x env
+    rw [List.map_cons]
     simp only [tolean.Core.Loop.execLoop, Bind.bind] at hx ⊢
     rw [← Option.bind_assoc, hx, Option.bind_assoc]
     congr 1
@@ -1188,24 +1189,24 @@ theorem execLoop_congr {σ v r : Type} {body body' : σ → Option (tolean.Core.
 counted loop that `whileForm` gives: binding `i'` and then running
 `i = i'` gives the binding of `i'` and the new `i` at once. -/
 theorem while_step (p : Eval.Ordered) (fuel : Nat) (sp isp : Span) (index : String)
-    (body : List Stmt) (x : Eval.Val) (e : Eval.Env) :
-    (((e.lookup index).map fun _ => (Eval.whileIndex index, x) :: e.set index x).bind
+    (body : List Stmt) (i : Int) (e : Eval.Env) :
+    (((e.lookup index).map fun _ => (Eval.whileIndex index, .int i) :: e.set index (.int i)).bind
         fun inner => (Eval.exec p fuel inner body).map Eval.Outcome.toLoop) =
-      ((some ((Eval.whileIndex index, x) :: e)).bind fun inner =>
+      ((some ((Eval.whileIndex index, .int i) :: e)).bind fun inner =>
         (Eval.exec p fuel inner (.assign sp "=" [.ident isp index]
           [.ident isp (Eval.whileIndex index)] :: body)).map Eval.Outcome.toLoop) := by
   have hne := whileIndex_ne index
   have hne' : (Eval.whileIndex index == index) = false := by simp only [beq_eq_false_iff_ne, ne_eq]; exact hne
   have hne'' : (index == Eval.whileIndex index) = false := by simp only [beq_eq_false_iff_ne, ne_eq]; exact fun h => hne h.symm
-  have hk : List.lookup (Eval.whileIndex index) ((Eval.whileIndex index, x) :: e) = some x := by
+  have hk : List.lookup (Eval.whileIndex index) ((Eval.whileIndex index, .int i) :: e) = some (.int i) := by
     simp [List.lookup]
-  have hl : List.lookup index ((Eval.whileIndex index, x) :: e) = e.lookup index := by
+  have hl : List.lookup index ((Eval.whileIndex index, .int i) :: e) = e.lookup index := by
     simp [List.lookup, hne'']
-  have hs : Eval.Env.set ((Eval.whileIndex index, x) :: e) index x =
-      (Eval.whileIndex index, x) :: e.set index x := by
+  have hs : Eval.Env.set ((Eval.whileIndex index, .int i) :: e) index (.int i) =
+      (Eval.whileIndex index, .int i) :: e.set index (.int i) := by
     simp [Eval.Env.set, hne']
-  have hv : Eval.eval p fuel ((Eval.whileIndex index, x) :: e) (.ident isp (Eval.whileIndex index)) =
-      .ok x := by
+  have hv : Eval.eval p fuel ((Eval.whileIndex index, .int i) :: e) (.ident isp (Eval.whileIndex index)) =
+      .ok (.int i) := by
     rw [Eval.eval, Eval.evalIdent, hk]
   rw [Option.bind_some, Eval.exec, Eval.execStmt]
   simp only [show Eval.AssignKind.ofString? "=" = some .assign from rfl, hv, Eval.withValue_ok, hl]
@@ -1243,7 +1244,11 @@ theorem execStmt_while (p : Eval.Ordered) (fuel : Nat) {sp bsp : Span} {init : O
           by_cases hc : Eval.whileIndex step ∈ reads
           · simp [hc]
           · simp only [hc, List.elem_eq_mem, decide_false, Bool.false_eq_true, ↓reduceIte]
-            simp only [execLoop_congr (fun x e => while_step p fuel sp isp step ss x e)]
+            simp only [execLoop_congr (σ := Eval.Env)
+              (bnd := fun value outer => (outer.lookup step).map fun _ =>
+                (Eval.whileIndex step, value) :: outer.set step value)
+              (bnd' := fun value outer => some ((Eval.whileIndex step, value) :: outer))
+              (while_step p fuel sp isp step ss)]
     · cases hw
   · cases hw
 
