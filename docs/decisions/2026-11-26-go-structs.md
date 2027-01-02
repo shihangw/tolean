@@ -32,6 +32,9 @@ stay on the string translation.
 
 ## Why some forms are refused
 
+A [later record](2027-01-02-go-nested-structs.md) accepts fields of struct
+types.
+
 - A keyed literal with fields out of order: Go still evaluates the
   elements in the order written, so the output would have to evaluate them
   in one order and place them in another. Accepting it would make the proof

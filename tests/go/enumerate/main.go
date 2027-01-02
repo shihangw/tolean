@@ -2,7 +2,8 @@
 // admit but whose proofs Lean rejects (#425). It writes one small package
 // for each combination of index depth, leaf type, use of the leaf, source,
 // local alias, helper call, loop and writes, plus mixed reads in one loop
-// (mixed), branches without a loop (branches) and a few fixed shapes,
+// (mixed), branches without a loop (branches), structs that hold structs
+// (structNests) and a few fixed shapes,
 // certifies it, and compiles every certificate that covers a function. It
 // exits non-zero on an unexpected rejection.
 //
@@ -489,6 +490,46 @@ func comparisons() []kase {
 	return out
 }
 
+// structNests covers structs whose fields are structs, one to four deep, and
+// an empty struct beside them. Each shape reads, builds, passes, copies or
+// compares such values, alone, in a branch, in a loop or in a slice.
+func structNests() []kase {
+	var out []kase
+	for depth := 1; depth <= 4; depth++ {
+		var types strings.Builder
+		types.WriteString("package p\n\ntype E struct{}\n\ntype S0 struct {\n\tV int\n\tB bool\n\tW string\n}\n\n")
+		for i := 1; i <= depth; i++ {
+			fmt.Fprintf(&types, "type S%d struct {\n\tIn S%d\n\tE  E\n\tN  int\n}\n\n", i, i-1)
+		}
+		t := "S" + strconv.Itoa(depth)
+		leaf := strings.Repeat(".In", depth) + ".V"
+		build := "S0{V: n}"
+		for i := 1; i <= depth; i++ {
+			build = fmt.Sprintf("S%d{In: %s}", i, build)
+		}
+		mk := fmt.Sprintf("func Mk(n int) %s {\n\treturn %s\n}\n\n", t, build)
+		add := func(shape, body string) {
+			name := fmt.Sprintf("Struct%sD%d", shape, depth)
+			out = append(out, kase{name, types.String() + mk + body, []string{"F", "Mk"}})
+		}
+		add("Read", fmt.Sprintf("func F(x %s) int {\n\treturn x%s\n}\n", t, leaf))
+		add("Zero", fmt.Sprintf("func F(n int) int {\n\tvar x %s\n\tvar e E\n\tif x == (%s{}) && e == x.E {\n\t\treturn x%s + n\n\t}\n\treturn n\n}\n", t, t, leaf))
+		add("Copy", fmt.Sprintf("func F(n int) int {\n\tx := Mk(n)\n\ty := x\n\tx = Mk(n + 1)\n\treturn x%s*10 + y%s\n}\n", leaf, leaf))
+		add("Build", fmt.Sprintf("func F(n int) %s {\n\tx := %s\n\treturn x\n}\n", t, build))
+		add("Two", fmt.Sprintf("func F(n int) (%s, %s) {\n\treturn Mk(n), %s{}\n}\n", t, t, t))
+		add("Eq", fmt.Sprintf("func F(x, y %s) bool {\n\treturn x == y\n}\n", t))
+		add("Ne", fmt.Sprintf("func F(x %s, n int) int {\n\tif x != Mk(n) {\n\t\treturn 1\n\t}\n\treturn 0\n}\n", t))
+		add("Branch", fmt.Sprintf("func F(n int) int {\n\tx := Mk(1)\n\tif n > 0 {\n\t\tx = Mk(n)\n\t}\n\treturn x%s\n}\n", leaf))
+		add("Loop", fmt.Sprintf("func F(n int) int {\n\tx := Mk(0)\n\ts := 0\n\tfor i := 0; i < n; i++ {\n\t\tif x != Mk(i) {\n\t\t\tx = Mk(i)\n\t\t}\n\t\ts += x%s\n\t}\n\treturn s + x%s\n}\n", leaf, leaf))
+		add("Elem", fmt.Sprintf("func F(xs []%s, i int) int {\n\treturn xs[i]%s\n}\n", t, leaf))
+		add("ElemEq", fmt.Sprintf("func F(xs []%s, x %s, i int) bool {\n\treturn xs[i] == x\n}\n", t, t))
+		add("Range", fmt.Sprintf("func F(xs []%s) int {\n\ts := 0\n\tfor _, x := range xs {\n\t\ts += x%s\n\t}\n\treturn s\n}\n", t, leaf))
+		add("Meth", fmt.Sprintf("func (s S0) Get() int {\n\treturn s.V\n}\n\nfunc F(x %s) int {\n\treturn x%s.Get()\n}\n", t, strings.Repeat(".In", depth)))
+		add("Panic", fmt.Sprintf("func Q(a, b int) %s {\n\treturn Mk(a / b)\n}\n\nfunc F(a, b int) int {\n\tx := Q(a, b)\n\treturn x%s\n}\n", t, leaf))
+	}
+	return out
+}
+
 // sequential varies the body cost independently of the number of iterations.
 func sequential() []kase {
 	var out []kase
@@ -668,7 +709,7 @@ func all() []kase {
 			}
 		}
 	}
-return append(append(append(append(append(append(append(out, mixed()...), branches()...), fixed...), comparisons()...), sequential()...), conditionLoops()...), scaling()...)
+return append(append(append(append(append(append(append(append(out, mixed()...), branches()...), fixed...), comparisons()...), sequential()...), conditionLoops()...), scaling()...), structNests()...)
 }
 
 type result struct {
@@ -679,7 +720,8 @@ type result struct {
 // In particular, a refusal must not hide a loss of main's dead-arm proofs.
 func requiresRoot(name string) bool {
 	return strings.HasPrefix(name, "Compare") || strings.HasPrefix(name, "Sequential") ||
-strings.HasPrefix(name, "Conditions") || strings.HasPrefix(name, "Scale")
+strings.HasPrefix(name, "Conditions") || strings.HasPrefix(name, "Scale") ||
+		strings.HasPrefix(name, "Struct")
 }
 
 func main() {

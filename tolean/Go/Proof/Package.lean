@@ -148,7 +148,7 @@ theorem translateFunc_ok {ctx : Ctx} {d : Decl} {decl : IR.Decl} {sig : FnSig}
   split at h
   · next sp name params rt bsp body =>
     tm_simp at h
-    obtain ⟨hok, ⟨ps, result, ss⟩, hsh, -, -, b, hb, h⟩ := h
+    obtain ⟨hok, ⟨ps, result, ss⟩, hsh, -, -, -, b, hb, h⟩ := h
     have hn : (name == "init" || name == "_") = false := by
       have hi : name ≠ "init" := by rintro rfl; exact absurd hok (by decide)
       have hu : name ≠ "_" := by rintro rfl; exact absurd hok (by decide)

@@ -70,6 +70,17 @@ open tolean tolean.Go.Syntax
 whose fields have predeclared types, with the IR type of each field. -/
 abbrev Structs := List (String × List (String × IR.Ty))
 
+/-- The structs of `rest` after those of `ready`, each after the structs that
+its fields hold, because its encoder calls theirs. A round places every
+struct whose fields are placed, so structs of basic fields keep their order. -/
+def fieldsFirst : Nat → Structs → Structs → Structs
+  | 0, ready, rest => ready ++ rest
+  | rounds + 1, ready, rest =>
+    let (next, later) := rest.partition fun (_, fields) => fields.all fun
+      | (_, .struct r) => ready.any (·.1 == r.name)
+      | _ => true
+    if next.isEmpty then ready ++ later else fieldsFirst rounds (ready ++ next) later
+
 /-- The Lean type and the encoder of a parameter or result type that a
 theorem covers, in a certificate of the translation with namespace `ns`.
 The encoder is a function to `Eval.Val`. A struct has the encoder `enc.S`
@@ -124,13 +135,25 @@ def structEncoder (structs : Structs) (ns name : String) (fields : List (String 
   s!"  .strct [{", ".intercalate items}]"
 
 
+/-- The structs whose `structEq` the certificate states: each field has a basic
+type, or the type of such a struct. `structs` lists a struct after those its
+fields hold. -/
+def comparableStructs (structs : Structs) : List String :=
+  structs.foldl (init := []) fun known (name, fields) =>
+    if fields.all (fun
+        | (_, .int) | (_, .bool) | (_, .string) => true
+        | (_, .struct r) => known.contains r.name
+        | _ => false) then known ++ [name]
+    else known
+
 /-- The equation that `a = b` for the struct `name` decides by its fields, as
-`Eval.eqVal` compares two struct values, when every field has a basic type:
+`Eval.eqVal` compares two struct values, when it is in `comparableStructs`:
 the output derives `DecidableEq` for such a struct only. A link theorem
 rewrites with it a comparison of two struct parameters, whose fields
 `simp` cannot see. -/
-def structEq (ns name : String) (fields : List (String × IR.Ty)) : Option String :=
-  if !fields.all (fun (_, t) => match t with | .int | .bool | .string => true | _ => false) then
+def structEq (comparable : List String) (ns name : String) (fields : List (String × IR.Ty)) :
+    Option String :=
+  if !comparable.contains name then
     none
   else
     let ty := s!"_root_.{ns}.{tolean.IR.identName name}"
@@ -1168,11 +1191,13 @@ def certify (files : List (String × String)) (cfg : Translate.Config)
   let ctx : Pure.Ctx := { program := prog, known := [] }
   -- Only the structs that the translation defines: those the roots reach (#423).
   let reached := Translate.closure pkg cfg.roots
-  let structs : Structs := prog.structs.filterMap fun (name, _) =>
+  let declared : Structs := prog.structs.filterMap fun (name, _) =>
     if !reached.contains name || cfg.eraseTypes.contains name then none else
     (Pure.structTys ctx name).map fun tys => (name, tys.map fun (f, t) => (f, t.lean))
+  let structs := fieldsFirst declared.length [] declared
+  let comparable := comparableStructs structs
   let encoders := structs.map (fun (n, _) => s!"enc.{tolean.IR.identName n}") ++
-    structs.filterMap fun (n, fs) => (structEq transNs n fs).map fun _ => s!"eq.{tolean.IR.identName n}"
+    structs.filterMap fun (n, fs) => (structEq comparable transNs n fs).map fun _ => s!"eq.{tolean.IR.identName n}"
   -- The decoders of the structs that have one, which a link theorem
   -- unfolds on the struct values that a loop starts from.
   let decoders := structs.filterMap fun (n, fs) =>
@@ -1300,7 +1325,7 @@ def certify (files : List (String × String)) (cfg : Translate.Config)
     -- a loop keeps the raised limit until the link proofs are split (#438).
     (if loopNames.isEmpty then [] else ["set_option maxRecDepth 20000", ""]) ++ leftOut ++ (if leftOut.isEmpty then [] else [""]) ++ [
     ] ++ (structs.map fun (n, fs) => structEncoder structs transNs n fs ++ "\n") ++
-    (structs.filterMap fun (n, fs) => structEq transNs n fs) ++
+    (structs.filterMap fun (n, fs) => structEq comparable transNs n fs) ++
     (structs.filterMap fun (n, fs) => structDecoder structs transNs n fs) ++ [
     "/-- The declarations of the package, as the parser read them. -/",
     "def decls : List tolean.Go.Syntax.Decl :=",

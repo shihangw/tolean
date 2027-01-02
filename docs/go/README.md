@@ -300,17 +300,24 @@ declare a name of a variable it uses. The
 reasons.
 
 A pure function may also use a struct type of the package whose fields have
-those four types, such as `type Point struct { X int; Y int }`. It may build
+those four types, such as `type Point struct { X int; Y int }`, or are such
+struct types themselves, to any depth up to 64. An empty struct is one too. It may build
 one with `Point{}`, `Point{x, y}` or `Point{X: x, Y: y}`, which names every
 field once in order, `Point{X: x}`, which names some fields in order and
 gives the others their zero values, or declare one with `var p Point`, which holds the zero
 value of each field, read a field with `p.X`, and set a field of a local
 with `p.X = e`, and compare two with `==` or `!=`, which compares every
-field. The output declares a `structure`, which derives `DecidableEq` when
-every field has one of the four types, writes `{ p with X := e }` for the
+field. A field of a struct type is read as `r.a.x`, and a whole struct can be
+passed, returned and copied. The output declares a `structure`, which derives
+`DecidableEq` when every field has one of the four types or is such a
+structure, writes `{ p with X := e }` for the
 assignment and `decide (p = q)` for `p == q`. An embedded field, a field of
 another type, and a keyed literal that changes the order of the fields keep
-the function on the string translation. The [decision record](../decisions/2026-11-26-go-structs.md)
+the function on the string translation. So does `r.a.x = e`, which assigns a
+field inside a field, and a parameter or a local with the name of a struct
+type that another struct holds, because that name would hide the type in the
+output. The [record on nested structs](../decisions/2027-01-02-go-nested-structs.md)
+gives the rules. The [decision record](../decisions/2026-11-26-go-structs.md)
 gives the reasons, and the corpus package `structs` shows the output.
 
 A pure function may also take, return and build slices of those four types,

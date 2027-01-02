@@ -2372,13 +2372,27 @@ end
 
 /-! ## Declarations -/
 
+/-- Whether a field of type `t` lets its structure derive `DecidableEq`: a
+basic type, or a struct whose fields do, at most `depth` structs deep. -/
+def comparableField : Nat → Ty → TM Bool
+  | depth, t => do
+    match ← underlying t, depth with
+    | .int, _ | .bool, _ | .string, _ | .byte, _ => return true
+    | .named n, depth + 1 =>
+      let some { type := .structType _ fields, file, .. } ← lookupType n | return false
+      inFile file do
+        (structFieldNames fields).allM fun (_, ty) => do
+          if ty matches .mapType .. then return false
+          comparableField depth (← resolveType ty)
+    | _, _ => return false
+
 def transType (td : TypeDef) : TM String := do
   modify fun s => { s with file := td.file }
   match td.type with
   | .structType _ fields =>
     let mut lines := [s!"structure {leanName td.name} where"]
-    -- A structure of `Int`, `Bool` and `String` fields, directly or through
-    -- named types over them, also derives
+    -- A structure of `Int`, `Bool` and `String` fields, directly, through
+    -- named types over them or through such structs, also derives
     -- `DecidableEq`, so that the output can compare two of them with `=`.
     let mut basic := true
     let mut names := []
@@ -2395,9 +2409,7 @@ def transType (td : TypeDef) : TM String := do
       modify fun s => { s with hidden := names }
       -- A named type over a basic type, such as `type N int`, is an
       -- `abbrev` of it, so it counts as its underlying type.
-      match ← underlying t with
-      | .int | .bool | .string | .byte => pure ()
-      | _ => basic := false
+      unless ← comparableField Eval.structDepth t do basic := false
       lines := lines ++ [s!"  {leanName fname} : {lt} := {← zeroOf t}"]
     modify fun s => { s with hidden := [] }
     return "\n".intercalate lines ++

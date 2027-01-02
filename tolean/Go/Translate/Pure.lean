@@ -237,20 +237,50 @@ def resolveType (ctx : Ctx) (te : Expr) : Option Ty :=
   | .sliceType _ elem => (.slice ·) <$> elemTypeOf ctx elem
   | _ => none
 
-/-- The types of struct fields, when each has a predeclared type and a name
-that the output may use. -/
-def fieldTys (ctx : Ctx) : List (String × Expr) → Option (List (String × Ty))
+/-- The type of a struct field: a predeclared type, or a struct type of the
+package that `nested` accepts. -/
+def fieldTy (ctx : Ctx) (nested : String → Bool) (te : Expr) : Option Ty :=
+  match basicTypeOf ctx te with
+  | some t => some t
+  | none =>
+  match te with
+  | .ident _ name =>
+    -- The interpreter gives a predeclared name its own zero value first.
+    if (ctx.program.structs.lookup name).isSome && nested name &&
+        (Eval.basicZeroOf ctx.program te).isNone then some (.strct name) else none
+  | _ => none
+
+/-- The types of struct fields, when each has a type that `fieldTy` gives and
+a name that the output may use. -/
+def fieldTys (ctx : Ctx) (nested : String → Bool) :
+    List (String × Expr) → Option (List (String × Ty))
   | [] => some []
   | (f, te) :: fs => do
-    let t ← basicTypeOf ctx te
-    if bindOK f then return (f, t) :: (← fieldTys ctx fs) else none
+    let t ← fieldTy ctx nested te
+    if bindOK f then return (f, t) :: (← fieldTys ctx nested fs) else none
+
+/-- `structTys` for a struct type that nests at most `depth` struct types,
+itself included. A type that holds itself has no such depth. -/
+def structTysAt (ctx : Ctx) : Nat → String → Option (List (String × Ty))
+  | 0, _ => none
+  | depth + 1, name => do
+    let fields ← ctx.program.structs.lookup name
+    if bindOK name && (fields.map (·.1)).Nodup then
+      fieldTys ctx (fun inner => (structTysAt ctx depth inner).isSome) fields
+    else none
 
 /-- The fields of a struct type, with their types, when the type has a name
 that the output may use, its fields have distinct names, and `fieldTys`
 gives their types. -/
-def structTys (ctx : Ctx) (name : String) : Option (List (String × Ty)) := do
-  let fields ← ctx.program.structs.lookup name
-  if bindOK name && (fields.map (·.1)).Nodup then fieldTys ctx fields else none
+def structTys (ctx : Ctx) (name : String) : Option (List (String × Ty)) :=
+  structTysAt ctx Eval.structDepth name
+
+/-- The struct types that the package uses as the type of a field. The output
+names such a type in the zero value of the struct around it. -/
+def nestedTypeNames (p : Eval.Program) : List String :=
+  p.structs.flatMap fun (_, fields) => fields.filterMap fun
+    | (_, .ident _ name) => if (p.structs.lookup name).isSome then some name else none
+    | _ => none
 
 /-- Whether a value of type `t` holds an error: the type `error`, or a struct
 with such a field. Without fuel the answer is yes, which refuses. -/
@@ -285,15 +315,19 @@ def zeroCode : Ty → IR.Expr
   -- An error is `nil`.
   | .error => .ext .errNil []
 
-/-- The zero value of an element of a slice, as code: a struct with the zero
-value of each field, or `zeroCode`. The output gives it for an index out of
-range, which then panics, so the value is never used. -/
-def elemZero (ctx : Ctx) : Ty → IR.Expr
-  | .strct name =>
-    match structTys ctx name with
-    | some tys => .struct (tys.map fun (f, t) => (f, zeroCode t)) ⟨"", name⟩ []
+/-- The zero value of a type that nests at most `depth` struct types, as
+code: a struct with the zero value of each field, or `zeroCode`. -/
+def zeroAt (ctx : Ctx) : Nat → Ty → IR.Expr
+  | depth + 1, .strct name =>
+    match structTysAt ctx (depth + 1) name with
+    | some tys => .struct (tys.map fun (f, t) => (f, zeroAt ctx depth t)) ⟨"", name⟩ []
     | none => .none
-  | t => zeroCode t
+  | _, t => zeroCode t
+
+/-- The zero value of a type, as code. The output also gives it for an index
+of a slice out of range, which then panics, so that value is never used. A
+struct outside the subset has no code. -/
+def elemZero (ctx : Ctx) (t : Ty) : IR.Expr := zeroAt ctx Eval.structDepth t
 
 /-! ### Expressions -/
 
@@ -604,14 +638,14 @@ def keysInOrder (elts : List Expr) (names : List String) : Bool :=
 fields `tys`, in the order of the fields: the code of the element for a field
 that a key names, and the zero code for each other field. Each element's
 type must fit its field. -/
-def fillKeyed : List (String × Ty) → List String → List (IR.Expr × Ty) →
+def fillKeyed (zero : Ty → IR.Expr) : List (String × Ty) → List String → List (IR.Expr × Ty) →
     Option (List (String × IR.Expr))
   | [], [], [] => some []
-  | (f, t) :: tys, [], [] => ((f, zeroCode t) :: ·) <$> fillKeyed tys [] []
+  | (f, t) :: tys, [], [] => ((f, zero t) :: ·) <$> fillKeyed zero tys [] []
   | (f, t) :: tys, k :: ks, c :: cs =>
     if k == f then
-      if c.2.fits t then ((f, c.1) :: ·) <$> fillKeyed tys ks cs else none
-    else ((f, zeroCode t) :: ·) <$> fillKeyed tys (k :: ks) (c :: cs)
+      if c.2.fits t then ((f, c.1) :: ·) <$> fillKeyed zero tys ks cs else none
+    else ((f, zero t) :: ·) <$> fillKeyed zero tys (k :: ks) (c :: cs)
   | _, _, _ => none
 
 /-- The object of `c.f` needs parentheses unless it is a name. -/
@@ -694,6 +728,7 @@ def translateExpr (ctx : Ctx) (env : Env) : Nat → Expr → TM (IR.Expr × Ty)
         pure (.ext .byteAt [cs, ci], .byte)
       | .slice t =>
         unless ti.isNum do reject sp "an index must be an integer"
+        if elemZero ctx t matches .none then reject sp "the elements have a type outside the subset"
         pure (.ext .sliceAt [cs, ci, elemZero ctx t], t)
       | _ => reject sp "the subset indexes only strings and slices"
     -- `xs[a:]` and `xs[:]` on a slice, after a test of the bound. The result
@@ -811,13 +846,13 @@ def translateExpr (ctx : Ctx) (env : Env) : Nat → Expr → TM (IR.Expr × Ty)
     | .composite sp (some (.ident _ name)) elts => do
       let some tys := structTys ctx name | reject sp s!"'{name}' is not a struct type of the subset"
       let ref : DeclRef := ⟨"", name⟩
-      if elts.isEmpty then pure (.struct (tys.map fun (f, t) => (f, zeroCode t)) ref [], .strct name)
+      if elts.isEmpty then pure (elemZero ctx (.strct name), .strct name)
       else if elts.any (Eval.keyName? · |>.isSome) && !keysInOrder elts (tys.map (·.1)) then do
         -- Keys that leave out fields: the others get their zero values.
         let some keys := elts.mapM Eval.keyName?
           | reject sp "a struct literal must key all its elements or none"
         let codes ← translateArgs ctx env fuel (elts.map Eval.elemValue)
-        let some fl := fillKeyed tys keys codes
+        let some fl := fillKeyed (zeroAt ctx (Eval.structDepth - 1)) tys keys codes
           | reject sp "a keyed struct literal must name fields once, in the order of the fields, with values that fit"
         pure (.struct fl ref [], .strct name)
       else
@@ -1262,7 +1297,9 @@ def translateStmts (ctx : Ctx) (env : Env) (tail : Tail) : Nat → List Stmt →
           let (c, t') ← translateExpr ctx env exprFuel e
           unless t'.fits t do reject sp "the value does not have the declared type"
           pure c
-        | [] => pure (elemZero ctx t)
+        | [] =>
+          if elemZero ctx t matches .none then reject sp "the variable has a type outside the subset"
+          pure (elemZero ctx t)
         | _ => reject sp "declare one variable at a time"
       let env' ← declare env sp x t
       return guarded c (.let x c (← translateStmts ctx env' tail fuel rest))
@@ -1545,6 +1582,9 @@ def translateFunc (ctx : Ctx) : Decl → TM (IR.Decl × FnSig)
     -- Several parameters may be `_`: the interpreter binds none of them.
     unless ((ps.map (·.1)).filter (· != "_")).Nodup do reject sp "two parameters have one name"
     unless ps.all (fun (n, _) => n == "_" || bindOK n) do reject sp "a parameter has a reserved name"
+    -- Such a name would hide the type that a zero value names.
+    if (ps.map (·.1) ++ Eval.Stmt.declares (.block bsp body)).any (nestedTypeNames ctx.program).contains then
+      reject sp s!"'{name}' declares a name of a struct type that another struct holds"
     let env : Env := ps.map fun (n, t) => ⟨n, t⟩
     let b ← translateTop ctx env result false body
     if !b.throws then

@@ -435,6 +435,8 @@ macro_rules
         go_construct, bindState_nil, bindState_cons, tolean.IR.IntOp.apply,
         tolean.IR.Order.apply, tolean.IR.Division.apply, tolean.Go.Eval.eqVal,
         tolean.Go.Eval.eqFields_nil, tolean.Go.Eval.eqFields_cons, tolean.Go.Eval.eqBasic,
+        tolean.Go.Eval.eqField_int, tolean.Go.Eval.eqField_bool, tolean.Go.Eval.eqField_str,
+        tolean.Go.Eval.eqField_strct,
         tolean.Go.Eval.Env.set, tolean.Go.Eval.fieldOf, tolean.Go.Eval.tupleVal,
         tolean.Go.Eval.untuple, tolean.Go.Eval.bindings, tolean.Go.Eval.pushAll,
         tolean.Go.after, encExcept_ite, encExcept_ok, encExcept_error, some_ite, imp_le_iff,
@@ -465,6 +467,8 @@ macro_rules
         go_construct, bindState_nil, bindState_cons, tolean.IR.IntOp.apply,
         tolean.IR.Order.apply, tolean.IR.Division.apply, tolean.Go.Eval.eqVal,
         tolean.Go.Eval.eqFields_nil, tolean.Go.Eval.eqFields_cons, tolean.Go.Eval.eqBasic,
+        tolean.Go.Eval.eqField_int, tolean.Go.Eval.eqField_bool, tolean.Go.Eval.eqField_str,
+        tolean.Go.Eval.eqField_strct,
         tolean.Go.Eval.fieldOf, tolean.Go.Eval.tupleVal,
         tolean.Go.Eval.untuple, tolean.Go.Eval.bindings, tolean.Go.Eval.pushAll,
         tolean.Go.after, encExcept_ite, encExcept_ok, encExcept_error, imp_le_iff,
@@ -489,6 +493,8 @@ macro_rules
         go_construct, bindState_nil, bindState_cons, tolean.IR.IntOp.apply,
         tolean.IR.Order.apply, tolean.IR.Division.apply, tolean.Go.Eval.eqVal,
         tolean.Go.Eval.eqFields_nil, tolean.Go.Eval.eqFields_cons, tolean.Go.Eval.eqBasic,
+        tolean.Go.Eval.eqField_int, tolean.Go.Eval.eqField_bool, tolean.Go.Eval.eqField_str,
+        tolean.Go.Eval.eqField_strct,
         tolean.Go.Eval.fieldOf, tolean.Go.Eval.tupleVal,
         tolean.Go.Eval.untuple, tolean.Go.Eval.bindings, tolean.Go.Eval.pushAll,
         tolean.Go.after, encExcept_ite, encExcept_ok, encExcept_error, imp_le_iff,
@@ -507,6 +513,8 @@ macro_rules
         go_construct, bindState_nil, bindState_cons, tolean.IR.IntOp.apply,
         tolean.IR.Order.apply, tolean.IR.Division.apply, tolean.Go.Eval.eqVal,
         tolean.Go.Eval.eqFields_nil, tolean.Go.Eval.eqFields_cons, tolean.Go.Eval.eqBasic,
+        tolean.Go.Eval.eqField_int, tolean.Go.Eval.eqField_bool, tolean.Go.Eval.eqField_str,
+        tolean.Go.Eval.eqField_strct,
         tolean.Go.Eval.Env.set, tolean.Go.Eval.fieldOf, tolean.Go.Eval.tupleVal,
         tolean.Go.Eval.untuple, tolean.Go.Eval.bindings, tolean.Go.Eval.pushAll,
         tolean.Go.after, encExcept_ite, encExcept_ok, encExcept_error, some_ite, imp_le_iff,
@@ -548,7 +556,8 @@ macro_rules
         | rfl
         | (repeat' go_gen; intros; simp_all; done)
         | (simp_all [tolean.Go.Eval.eqFields_nil, tolean.Go.Eval.eqFields_cons,
-            tolean.Go.Eval.eqBasic]; done)
+            tolean.Go.Eval.eqBasic, tolean.Go.Eval.eqField_int, tolean.Go.Eval.eqField_bool,
+            tolean.Go.Eval.eqField_str, tolean.Go.Eval.eqField_strct]; done)
         | ((repeat' (go_opt <;> try go_simp_deep [$defs,*])); done)
         -- A read after a write of a list literal: the same index reads the
         -- value written, another one the item of the literal.
