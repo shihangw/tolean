@@ -203,19 +203,28 @@ def inFile {A : Type} (file : String) (act : TM A) : TM A := do
   modify fun s => { s with file := saved }
   return result
 
+/-- The names that the output writes in the body of a function, such as
+`Id.run`, which a local of the function would take the place of. -/
+def shadowable : List String := ["Id", "ForInStep", "pure"]
+
 /-- `name`, a name that the output takes from Lean or from the model, as `full`
 when something could capture the short form: the namespace or a declaration of
-the output (`captured`), or a field of the structure that is being written or a
-type of the package with the name `head`. -/
+the output (`captured`), or a field of the structure that is being written, a
+type of the package or a local of the function (`shadowable`) with the name
+`head`. -/
 def outside (head name : String) (full : String := "_root_." ++ name) : TM String := do
   let s ← get
   return if s.captured.contains name || s.hidden.contains head ||
-    s.pkg.types.any (·.name == head) then full else name
+    s.pkg.types.any (·.name == head) || (shadowable.contains head && s.locals.contains head)
+    then full else name
 
 /-- The name `name` of the model, such as `Go.wrap64`. Each one that the string
 translation writes short goes through here. -/
 def model (name : String) (head : String := "") : TM String :=
   outside head name s!"_root_.tolean.{name}"
+
+/-- `pure` as the function being written names it. -/
+def pureName : TM String := outside "pure" "pure" "_root_.Pure.pure"
 
 /-- The monad of the function being written: `StateM` for effects, and
 `Except Go.Panic` over it when the function can panic. -/
@@ -601,6 +610,11 @@ def openModel (captured : List String) : String :=
 reads `_root_` in a name as the root, also in quotes, so the identifier gets a
 `'`, which no Go identifier has. -/
 def goName (name : String) : String := if name == "_root_" then "_root_'" else name
+
+/-- `cfg` with its Go identifiers as the translation reads them. -/
+def Config.goNames (cfg : Config) : Config :=
+  { roots := cfg.roots.map goName, eraseTypes := cfg.eraseTypes.map goName,
+    erasePackages := cfg.erasePackages.map goName }
 
 /-- The tokens of a Go file, with the identifiers as the translation reads
 them. -/
@@ -1251,8 +1265,9 @@ partial def transExpr (e : Expr) : TM (String × Ty) := do
       let inRhs := (← get).panicKinds.length > before.length
       modify fun st => { st with panicKinds := left ++ st.panicKinds }
       -- An inner `do` keeps an index in the right operand from running early.
-      if inRhs && op == "&&" then return (s!"(← (if {a} then (do return {b}) else pure false))", .bool)
-      if inRhs then return (s!"(← (if {a} then pure true else (do return {b})))", .bool)
+      if inRhs && op == "&&" then
+        return (s!"(← (if {a} then (do return {b}) else {← pureName} false))", .bool)
+      if inRhs then return (s!"(← (if {a} then {← pureName} true else (do return {b})))", .bool)
       return (s!"({a} {op} {b})", .bool)
     if op == "==" || op == "!=" then equalityGuard s lhs rhs ta tb
     if op == "!=" && tb == .nil then return (s!"({a}).isSome", .bool)
@@ -1392,7 +1407,7 @@ partial def transPureCall (s : Span) (callee : Expr) (args : List Expr) : TM (St
           unless elem.params.isEmpty do fail s "the zero value of a type parameter is not supported"
           let zero := s!"({← zeroOf elem} : {← leanType elem})"
           if (n matches .lit ..) || (isLen n && (← builtin "len")) then
-            return (s!"(_root_.List.replicate ({len} : Int).toNat {zero})", ty)
+            return (s!"(_root_.List.replicate ({len} : {← outside "Int" "Int"}).toNat {zero})", ty)
           panicStep s before .makeSliceSize
           return (s!"(← _root_.tolean.Go.makeSlice {len} {zero})", ty)
         | _ => fail s "only make([]T, n) and make([]T, 0, …) are supported"
@@ -2226,7 +2241,8 @@ partial def transBlock (mode : Mode) (depth : Nat) (body : Stmt) (ifSpan : Optio
     | other => transStmt mode depth other
   if moved then modify fun s => { s with scopes := s.scopes.modifyHead fun ls => ls.drop (ls.length - before) }
   else popScope
-  return if lines.isEmpty then [indent depth "pure ()"] else lines
+  let unit := s!"{← pureName} ()"
+  return if lines.isEmpty then [indent depth unit] else lines
 
 partial def transReturn (mode : Mode) (depth : Nat) (s : Span) (results : List Expr) :
     TM (List String) := do
@@ -2340,7 +2356,8 @@ partial def transStmt (mode : Mode) (depth : Nat) (st : Stmt) : TM (List String)
       pushScope
       let bodyLines ← transStmts mode (d + 1) (← clauseBody body)
       popScope
-      lines := lines ++ (if bodyLines.isEmpty then [indent (d + 1) "pure ()"] else bodyLines)
+      let unit := s!"{← pureName} ()"
+      lines := lines ++ (if bodyLines.isEmpty then [indent (d + 1) unit] else bodyLines)
       lines := lines ++ [indent d "else"]
       d := d + 1
     match dflt with
@@ -2348,8 +2365,9 @@ partial def transStmt (mode : Mode) (depth : Nat) (st : Stmt) : TM (List String)
       pushScope
       let bodyLines ← transStmts mode d (← clauseBody body)
       popScope
-      lines := lines ++ (if bodyLines.isEmpty then [indent d "pure ()"] else bodyLines)
-    | none => lines := lines ++ [indent d "pure ()"]
+      let unit := s!"{← pureName} ()"
+      lines := lines ++ (if bodyLines.isEmpty then [indent d unit] else bodyLines)
+    | none => lines := lines ++ [indent d s!"{← pureName} ()"]
     popScope
     return lines
   | .range s op key value iterable body =>
@@ -2642,8 +2660,9 @@ partial def transRange (mode : Mode) (depth : Nat) (s : Span) (op : Option Strin
     String.join (← written.toList.mapM fun l => do return s!"{← leanType l.ty} → ") ++
     s!"{monad} ({← outside "Sum" "Sum"} {if written.isEmpty then unitTy else writtenTy} {resTy})"
   let ws := written.toList.map (·.lean)
-  let nilCase := if ws.isEmpty then indent 1 s!"| _, [] => pure (.inl ())" else
-    indent 1 s!"| _, [], {", ".intercalate ws} => pure (.inl {tupleOf ws})"
+  let pure_ ← pureName
+  let nilCase := if ws.isEmpty then indent 1 s!"| _, [] => {pure_} (.inl ())" else
+    indent 1 s!"| _, [], {", ".intercalate ws} => {pure_} (.inl {tupleOf ws})"
   let consHead := indent 1 s!"| {idx}, {elem} :: {restName}{String.join (ws.map (", " ++ ·))} => do"
   let rebinds := ws.map fun w => indent 2 s!"let mut {w} := {w}"
   let defText := loopElaborator 2 bodyLines ++ "\n".intercalate ([header, nilCase, consHead] ++ rebinds ++ bodyLines ++ tail)
@@ -2660,7 +2679,7 @@ partial def transRange (mode : Mode) (depth : Nat) (s : Span) (op : Option Strin
   lines := lines ++ [indent depth s!"| .inl {tupleOf fresh} =>"]
   for (w, f) in ws.zip fresh do
     lines := lines ++ [indent (depth + 1) s!"{w} := {f}"]
-  if ws.isEmpty then lines := lines ++ [indent (depth + 1) "pure ()"]
+  if ws.isEmpty then lines := lines ++ [indent (depth + 1) s!"{← pureName} ()"]
   return lines
 
 end
@@ -3139,6 +3158,7 @@ def translatePkg (pkg : Pkg) (cfg : Config) (ns : String) (sources : List String
         -- A local with the name of a type of the package would capture the
         -- type, and the functions in the type's namespace.
         let captured := f.declares.any fun x => pkg.types.any (·.name == x)
+        let names := { names with clashes := names.clashes ++ f.declares.filter shadowable.contains }
         texts := texts.push (methodMark pkg f ++ tolean.IR.Decl.print
           (if captured then { names with namespacePrefix := s!"_root_.{ns}." } else names) d)
       | none =>
@@ -3195,7 +3215,7 @@ def predeclared : List String :=
 /-- Translate the Go files `files` (path and source) of one package. -/
 def translate (files : List (String × String)) (cfg : Config) (ns : String) : Except String String := do
   let (_, ns) ← parseNamespace ns
-  let cfg := { cfg with roots := cfg.roots.map goName }
+  let cfg := cfg.goNames
   let mut parsed := []
   let mut deferred := []
   for (path, src) in files do

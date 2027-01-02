@@ -978,9 +978,9 @@ def loopLemma (names : tolean.IR.Names) (fname lname : String) (params : List (S
     -- A loop that a `break` can end runs with `forIn`, and its step gives a
     -- `ForInStep`.
     let breaks := info.breaks
-    let stepVal := if breaks then s!"ForInStep ({stateTy})" else stateTy
+    let stepVal := if breaks then s!"{tolean.IR.leanName names "ForInStep"} ({stateTy})" else stateTy
     let stepTy := if throws then s!"Except tolean.Go.Panic ({stepVal})"
-      else if breaks then s!"Id ({stepVal})" else stateTy
+      else if breaks then s!"{tolean.IR.leanName names "Id"} ({stepVal})" else stateTy
     let fn := s!"fun {tolean.IR.foldBinders names stateNames element info} => (\n{lines} : {stepTy})"
     let fn := if others.isEmpty then fn else
       s!"(fun {" ".intercalate (others.map fun (n, ty, _, _) => s!"({tolean.IR.identName n} : {ty})")} => {fn}) " ++
@@ -1001,7 +1001,7 @@ def loopLemma (names : tolean.IR.Names) (fname lname : String) (params : List (S
         s!"          ({run}) := by\n"
       else
         s!"        tolean.Go.IR.Body.exec {fs} fuel (tolean.Go.Certify.setNames ρ {term stateNames} ({encS}\n" ++
-        s!"          ({if breaks then s!"Id.run ({run})" else run}))) rest := by\n"
+        s!"          ({if breaks then s!"{tolean.IR.leanName names "Id.run"} ({run})" else run}))) rest := by\n"
     let what := if breaks then "forIn" else if throws then "List.foldlM" else "List.foldl"
     let rule := match breaks, throws with
       | true, true => "exec_forInM" | true, false => "exec_forIn"
@@ -1270,7 +1270,7 @@ def certify (files : List (String × String)) (cfg : Translate.Config)
     (leanModule transNs certNs : String) : Except String Certificate := do
   let (components, transNs) ← Translate.parseNamespace transNs
   let (certComponents, certNs) ← Translate.parseNamespace certNs
-  let cfg := { cfg with roots := cfg.roots.map Translate.goName }
+  let cfg := cfg.goNames
   let parsed ← files.mapM fun (path, src) =>
     match Translate.parseGo src with
     | .ok f => .ok (path, f)
@@ -1338,6 +1338,10 @@ def certify (files : List (String × String)) (cfg : Translate.Config)
     namespacePrefix := s!"_root_.{transNs}." }
   for d in ir do
     let .function name params ret body := d | continue
+    -- A local of the function can take the place of `Id` and its like.
+    let locals := (pkg.funcs.find? (·.name == name)).map (·.declares)
+    let names := { names with
+      clashes := names.clashes ++ (locals.getD []).filter Translate.shadowable.contains }
     if indexFree free (structs.map (·.1)) name body then
       free := name :: free
     indexDepths := indexDepths ++ [(name, bodyIndexDepth indexDepths params body)]
