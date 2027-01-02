@@ -1303,7 +1303,10 @@ def certify (files : List (String × String)) (cfg : Translate.Config)
   let mut loopUsers : List String := []
   -- How deep the calls of each covered function without a loop go.
   let mut depths : List (String × Nat) := []
-  let names : tolean.IR.Names := { clashes := prog.names, namespacePrefix := s!"_root_.{transNs}." }
+  -- The loop lemmas write the printed code in the namespace of the certificate.
+  let names : tolean.IR.Names := {
+    clashes := prog.names ++ Translate.capturedModelNames pkg cfg transNs [certNs]
+    namespacePrefix := s!"_root_.{transNs}." }
   for d in ir do
     let .function name params ret body := d | continue
     if indexFree free (structs.map (·.1)) name body then

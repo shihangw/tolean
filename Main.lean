@@ -167,13 +167,15 @@ removes a certificate that a former run wrote. -/
 def certifyGoAfterTranslate (cfg : Go.Translate.Config) (sources : List (String × String))
     (output ns : String) : IO UInt32 := do
   let path := certPath output
-  match Go.Certify.certify sources cfg ns ns (ns ++ "Cert") with
+  -- `«Go»Cert` is not a name, so the suffix goes inside the quotes.
+  let certNs := if ns.endsWith "»" then s!"{(ns.dropEnd 1).toString}Cert»" else ns ++ "Cert"
+  match Go.Certify.certify sources cfg ns ns certNs with
   | .ok c =>
     IO.FS.writeFile path c.text
     for (name, reason) in c.skipped do
       IO.eprintln s!"{name}: no theorem: {reason}"
-    Chain.recordCertificate (output ++ ".chain.json") path (ns ++ "Cert") (ns ++ "Cert")
-      (c.covered.map fun f => (f, s!"{ns}Cert.{f}_cert")) c.all (parserProved := false)
+    Chain.recordCertificate (output ++ ".chain.json") path certNs certNs
+      (c.covered.map fun f => (f, s!"{certNs}.{f}_cert")) c.all (parserProved := false)
       (semantics := Go.Certify.semantics) (storeEntries := c.storeEntries)
     return 0
   | .error message =>

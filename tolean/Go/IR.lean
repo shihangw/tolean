@@ -106,10 +106,30 @@ abbrev Decl := tolean.IR.Decl TyExt ExprExt
 /-- The Lean names the output uses, with their full names from the root. -/
 def leanNames : List (String × String) := tolean.IR.leanNames ++ [("Go", "tolean.Go")]
 
+/-- The names of the model, such as `Go.wrap64`, that the short form would not
+reach from one of the namespaces `writing`, because the output declares one of
+`declared` (full names). Lean reads a name from the current namespace outwards,
+so in a namespace that ends in `Go` a function `wrap64` of the package takes
+the place of `Go.wrap64`, and so does a method `wrap64` of a type `Go`. -/
+def capturedNames (writing declared : List String) : List String :=
+  -- `«Go»` is the namespace `Go`.
+  let parts := fun (n : String) => (n.splitOn ".").map fun p => (p.replace "«" "").replace "»" ""
+  let declared := declared.map parts
+  (writing.flatMap fun w =>
+    let w := parts w
+    (List.range (w.length + 1)).flatMap fun k =>
+      let pre := w.take k ++ ["Go"]
+      declared.filterMap fun d =>
+        if pre.isPrefixOf d && pre.length < d.length then
+          some (".".intercalate ("Go" :: d.drop pre.length))
+        else none).eraseDups
+
 /-- Write the Lean name `name` (or `name.rest`), from the root when the
-package declares the same name. -/
+package declares the same name. A name of the model is also written from the
+root when `clashes` lists all of it (`capturedNames`). -/
 def leanName (names : tolean.IR.Names) (name : String) : String :=
-  tolean.IR.leanNameIn leanNames names name
+  if name.startsWith "Go." && names.clashes.contains name then s!"_root_.tolean.{name}"
+  else tolean.IR.leanNameIn leanNames names name
 
 instance : tolean.IR.PrintTy TyExt where
   print names

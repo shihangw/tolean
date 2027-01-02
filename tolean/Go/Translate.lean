@@ -123,6 +123,8 @@ structure TState where
   ns : String := ""
   /-- The type names that a field of the structure being written hides. -/
   hidden : List String := []
+  /-- The names of the model that need their full form (`capturedModelNames`). -/
+  captured : List String := []
   /-- The names that the function being written declares. -/
   locals : List String := []
   cfg : Config
@@ -199,14 +201,29 @@ def inFile {A : Type} (file : String) (act : TM A) : TM A := do
   modify fun s => { s with file := saved }
   return result
 
+/-- `name`, a name that the output takes from Lean or from the model, as `full`
+when something could capture the short form: the namespace or a declaration of
+the output (`captured`), or a field of the structure that is being written or a
+type of the package with the name `head`. -/
+def outside (head name : String) (full : String := "_root_." ++ name) : TM String := do
+  let s ← get
+  return if s.captured.contains name || s.hidden.contains head ||
+    s.pkg.types.any (·.name == head) then full else name
+
+/-- The name `name` of the model, such as `Go.wrap64`. Each one that the string
+translation writes short goes through here. -/
+def model (name : String) (head : String := "") : TM String :=
+  outside head name s!"_root_.tolean.{name}"
+
 /-- The monad of the function being written: `StateM` for effects, and
 `Except Go.Panic` over it when the function can panic. -/
 def monadText : TM String := do
   let st ← get
+  let panic ← model "Go.Panic"
   return match st.inEffectful, st.inPanicking with
-    | true, true => s!"ExceptT Go.Panic (StateM {st.stateVar})"
+    | true, true => s!"ExceptT {panic} (StateM {st.stateVar})"
     | true, false => s!"StateM {st.stateVar}"
-    | false, true => "Except Go.Panic"
+    | false, true => s!"Except {panic}"
     | false, false => "Id"
 
 /-! ## Names -/
@@ -527,6 +544,25 @@ def captures (pkg : Pkg) (name : String) : Bool :=
   outputNames.contains name || pkg.types.any (·.name == name) ||
     pkg.funcs.any (·.name == name) || pkg.values.any (·.name == name)
 
+/-- The names of the model that the short form `Go.x` would not reach in the
+translation of `pkg` in the namespace `ns`, written from the namespaces
+`writing` or from one of the types in `ns`. -/
+def capturedModelNames (pkg : Pkg) (cfg : Config) (ns : String) (writing : List String) :
+    List String :=
+  let reached := closure pkg cfg.roots
+  let types := pkg.types.filter fun t => reached.contains t.name && !cfg.eraseTypes.contains t.name
+  -- A field, or a method of an interface, is a declaration too.
+  let members := types.flatMap fun t => match t.type with
+    | .structType _ fields => (structFieldNames fields).map (s!"{t.name}.{·.1}")
+    | .interfaceType _ methods => methods.filterMap fun
+      | .mk _ [m] _ _ => some s!"{t.name}.{m}"
+      | _ => none
+    | _ => []
+  let declared := members ++ types.map (·.name) ++
+    (pkg.funcs.filter (reached.contains ·.name)).map (·.name) ++
+    (pkg.values.filter (reached.contains ·.name)).map (·.name)
+  tolean.Go.IR.capturedNames (writing ++ types.map (s!"{ns}.{·.name}")) (declared.map (s!"{ns}.{·}"))
+
 /-- `protected ` when `f` is a method whose name would capture another. -/
 def methodMark (pkg : Pkg) (f : FuncDef) : String :=
   match f.recv with
@@ -539,24 +575,6 @@ def rootName (t : Ty) (lt : String) : String :=
   if [Ty.int, .bool, .byte, .string].contains t && !lt.startsWith "_root_." then "_root_." ++ lt
   else lt
 
-/-- One of `declared` that `code` also uses as a name of the model, such as
-`Go.errorsNew`. In a namespace that ends in `Go`, Lean reads that text as the
-package's own `errorsNew`. -/
-def capturedName (ns : String) (declared : List String) (code : String) : Option String :=
-  if (ns.splitOn ".").getLast? != some "Go" then none else
-  let inName (c : Char) := c.isAlphanum || c == '_' || c == '\'' || c == '.'
-  declared.find? fun n =>
-    let parts := code.splitOn s!"Go.{n}"
-    (parts.zip (parts.drop 1)).any fun (before, rest) =>
-      !before.toList.getLast?.any inName && !rest.toList.head?.any fun c => inName c && c != '.'
-
-/-- `name`, a name that the output takes from Lean, as `full` when a field of
-the structure that is being written or a type of the package has the name
-`head`. It would capture the name. -/
-def outside (head name : String) (full : String := "_root_." ++ name) : TM String := do
-  let s ← get
-  return if s.hidden.contains head || s.pkg.types.any (·.name == head) then full else name
-
 /-- The Lean type for `t`. `State` is the state type of the current function, for
 interface types. -/
 partial def leanType (t : Ty) : TM String := do
@@ -565,8 +583,8 @@ partial def leanType (t : Ty) : TM String := do
   | .bool => outside "Bool" "Bool"
   | .string => outside "String" "String"
   | .byte => outside "UInt8" "UInt8"
-  | .error => outside "Go" "Go.error" "_root_.tolean.Go.error"
-  | .context => outside "Go" "Go.Context" "_root_.tolean.Go.Context"
+  | .error => model "Go.error" (head := "Go")
+  | .context => model "Go.Context" (head := "Go")
   | .slice e => return s!"({← outside "List" "List"} {← leanType e})"
   | .array n e => return s!"({← outside "Vector" "Vector"} {← leanType e} {n})"
   | .localMap k v =>
@@ -1084,7 +1102,7 @@ def localArithmetic (s : Span) (ty : Ty) (a op b : String) : TM String := do
   | .string =>
     unless op == "+=" do fail s s!"the operator '{op}' is not supported on strings"
     return s!"{a} ++ {b}"
-  | _ => return s!"Go.wrap64 ({a} {sym} {b})"
+  | _ => return s!"{← model "Go.wrap64"} ({a} {sym} {b})"
 
 mutual
 
@@ -1161,7 +1179,7 @@ partial def transExpr (e : Expr) : TM (String × Ty) := do
     | "!" => return (s!"(!{x})", .bool)
     | "-" =>
       if (← underlying t) == .byte then return (s!"(-{x})", t)
-      return (s!"(Go.wrap64 (-{x}))", t)
+      return (s!"({← model "Go.wrap64"} (-{x}))", t)
     | _ => fail s s!"the operator '{op}' is not supported"
   | .binary s op lhs rhs => do
     if let some folded ← constFold? e then return folded
@@ -1201,7 +1219,7 @@ partial def transExpr (e : Expr) : TM (String × Ty) := do
         if (← underlying ta) == .string then fail s "string concatenation needs two strings"
         if (← underlying ta) == .byte then return (s!"({a} {op} {← byteOperand rhs b tb})", ta)
         if (← underlying tb) == .byte then return (s!"({← byteOperand lhs a ta} {op} {b})", tb)
-        return (s!"(Go.wrap64 ({a} {op} {b}))", t)
+        return (s!"({← model "Go.wrap64"} ({a} {op} {b}))", t)
       | .string => if op == "+" then return (s!"({a} ++ {b})", t) else fail s "not supported"
       | _ => fail s s!"the operator '{op}' is not supported on this type"
     fail s s!"the operator '{op}' is not supported"
@@ -1253,13 +1271,13 @@ partial def transPureCall (s : Span) (callee : Expr) (args : List Expr) : TM (St
     | .lit fs .string raw :: inner :: _ =>
       if (← stringValue fs raw).startsWith "%w" then
         let (x, _) ← transExpr inner
-        return (s!"({← outside "Go" "Go.errorf" "_root_.tolean.Go.errorf"} {x})", .error)
+        return (s!"({← model "Go.errorf" (head := "Go")} {x})", .error)
       fail s "only fmt.Errorf with a leading %w is supported"
     | _ => fail s "only fmt.Errorf with a leading %w is supported"
   | some "errors.New", _ =>
     match args with
     | [.lit ls .string raw] =>
-      let new ← outside "Go" "Go.errorsNew" "_root_.tolean.Go.errorsNew"
+      let new ← model "Go.errorsNew" (head := "Go")
       return (s!"({new} {(← stringValue ls raw).quote})", .error)
     | _ => fail s "errors.New takes a string literal"
   | _, .ident _ name =>
@@ -2680,7 +2698,7 @@ def transValue (v : ValueDef) (known : Option (Option Expr × Eval.Val) := none)
     let t ← resolveType te
     return s!"def {leanName v.name} : {← leanType t} := {← zeroOf t}"
   if let some text ← sentinelText? v then
-    return s!"def {leanName v.name} : Go.error := (Go.errorNamed {v.name.quote} {text.quote})"
+    return s!"def {leanName v.name} : {← model "Go.error"} := ({← model "Go.errorNamed"} {v.name.quote} {text.quote})"
   if let .call _ (.selector _ (.ident _ q) "New") _ _ := value then
     unless (← get).pkg.importsAs v.file q "errors" do
       fail v.span s!"'{v.name}' calls {q}.New, which is not errors.New of the standard library"
@@ -2959,7 +2977,8 @@ def translatePkg (pkg : Pkg) (cfg : Config) (ns : String) (sources : List String
           panicking := panicking ++ [f.name]
     return panicking
   let panicking := grow (pure.filter (·.2.panics) |>.map (·.2.name))
-  let names : tolean.IR.Names := { clashes := (Eval.program decls).names }
+  let captured := capturedModelNames pkg cfg ns [ns]
+  let names : tolean.IR.Names := { clashes := (Eval.program decls).names ++ captured }
   -- When the proved path passes the package-level variables that change, a
   -- function that it leaves out may not use one, or call a function that does.
   -- When it leaves out every function that uses them, the string translation
@@ -3080,13 +3099,10 @@ def translatePkg (pkg : Pkg) (cfg : Config) (ns : String) (sources : List String
       "import tolean.Go.Spec.Basic\n\nset_option linter.unusedVariables false\n\n" ++
       s!"namespace {ns}\n\nopen tolean\n\n"
     let code := "\n\n".intercalate (typeTexts.toList ++ texts.toList)
-    if let some n := capturedName ns (pkg.funcs.map (·.name) ++ pkg.values.map (·.name) ++
-        pkg.types.map (·.name)) code then
-      throw s!"'{n}' of this package would take the place of 'Go.{n}' of tolean in the namespace '{ns}'; use another namespace"
     return header ++ code ++ s!"\n\nend {ns}\n"
   let stateVar := ("State" :: (List.range 1000).map (s!"State{· + 1}")).find? (!idents.contains ·)
   let init : TState := {
-    pkg, ns, cfg, effectful, panicking
+    pkg, ns, cfg, effectful, panicking, captured
     goConsts := Eval.constEnv (Eval.packageConsts prog.names prog.types [] decls)
     goNames := prog.names
     goTypes := prog.types
