@@ -159,7 +159,7 @@ returns the written slice after its results, so a root cannot do this. A
 An index out of range panics, so the Lean function returns
 an `Except`. When a statement has both an index and a call that can panic, Go
 can run the call first. Tolean refuses this, except when the index is in the
-call's own arguments.
+call's own arguments or receiver.
 
 A counted loop can go up, as in `for i := a; i < b; i++`, or down, as in
 `for i := a; i > b; i--`. It can hold `break`, `continue`, `return` and other
@@ -214,7 +214,14 @@ Go values. Review it with care.
   Tolean refuses calls in the condition or range, and an index or division
   on the right of an erased assignment, because these could panic. It also
   refuses a condition that compares two variables, because Go can panic when
-  it compares two interface values.
+  it compares two interface values. An argument passed to an erased
+  parameter must also be safe to leave out. A field may hold the erased
+  pointer, even a nil one. Reading the pointer is safe, but reading through
+  it is not. A fresh struct or a constructor with a single return can supply
+  the argument when the arguments and fields have no effects and cannot panic.
+  For ordinary function and method calls, the output can also run checks in
+  the fields of an erased struct literal. It runs them at the argument's
+  position, even though it does not pass the struct.
 
 `tests/go/check` also translates each package in `corpus/translate/*/` with
 the options in its `args` file. The result must equal the committed `.lean`
@@ -535,6 +542,75 @@ struct fields or slices stay refused, because Go compares errors by
 identity, which the model leaves out. The
 [decision record](../decisions/2026-12-05-go-errors.md) gives the details,
 and the corpus package `errs` shows the output and the certificate.
+
+The string translation accepts extra arguments after the error in
+`fmt.Errorf`. Go evaluates them before the call even though the model does
+not keep their values. The output keeps checks that can panic and calls
+that affect the state. It leaves out arguments that do neither. If Tolean
+cannot express a check or an effect, or if the order that Go leaves open
+could change the result, it refuses the call.
+
+For example, a conversion, a shift by a nonnegative constant or a division
+by a nonzero constant can disappear when its operands are safe. The same
+holds for selected library calls such as `strconv.Itoa` and `math.Sqrt`.
+`strconv.Itoa(xs[i])` keeps the index check, not the conversion. Floating
+division does not need a check, but an integer division inside a conversion
+to a float does. A function literal creates a function without running it.
+A map literal evaluates keys and values. Tolean refuses keys that can contain
+an interface, since hashing one can panic.
+
+Only the expression forms the translator recognizes and the functions in
+[the table in Translate.lean](../../tolean/Go/Translate.lean) can be left
+out. The table checks the import path and any argument restrictions. For
+example, an append by `strconv.AppendInt` needs a fresh destination and a
+constant base from 2 through 36. A call of `math/bits.Div64` needs constants
+that rule out division by zero and quotient overflow. A callback such as
+the one in `strings.Map` must be a known safe function of `unicode`.
+The order of `math.Jn` and `math.Yn` must be a constant from −65535 through
+65535. Both functions can take a number of steps proportional to the
+absolute value of the order.
+
+The output can omit `errors.Is`, `errors.As` and `errors.Unwrap` only when
+no user method can run. For example, `errors.Is(err, nil)` stops at the nil
+test. An error parameter alone gives no such guarantee for `errors.Unwrap`.
+When `errors.As` can write its target, the target must be fresh.
+A nested `fmt.Sprint` or `fmt.Sprintf` needs operands that the formatter can
+print without calling user methods.
+
+Tolean accepts `strings.Split`, `strings.Fields`, `strings.Join`,
+`strings.Replace` and `strings.ReplaceAll` here, and `strings.Repeat` with a
+constant count from 0 through 65535. Tolean assumes the length of each
+resulting string fits in a Go `int`. As with slices, the model assumes
+enough memory for the result.
+
+`strconv.FormatFloat` needs a constant bit size of 32 or 64 and a constant
+precision from −1 through 65536. Go panics on other bit sizes and uses the
+precision to size a buffer. Tolean also refuses a discarded slice allocation
+with a known length or capacity of 2³² or more.
+
+A conversion from a slice to an array, such as `[4]int(xs)` or `A(xs)` for
+`type A [4]int`, copies the first four elements. It panics if the slice has
+fewer than four, even when the call discards the array. The check uses the
+length, not the capacity. As in Go, `len(A(xs))` for a slice variable is a
+constant and does not evaluate the conversion. The same holds for
+`len(A(xs[i:]))` when evaluating the operand would make no calls or receives.
+
+The checks include a negative shift count, a zero integer divisor, a low
+bound outside the length in `xs[i:]` and a call of `err.Error()` on a nil
+error. The last check assumes the same abstract error model as the rest of
+the translation. It does not run a user implementation or compute its text.
+A slice with an explicit high bound can depend on the capacity, which the
+translation does not know.
+
+A call on the right of `&&` or `||` runs only when Go needs it. Even if a
+guard always prevents a panic, a function with one of these checks can now
+have an `Except` result. It can no longer stand for a pure function argument
+or for a method in the adapter that lets a local struct implement an interface.
+
+Neither translation runs the formatter. The model records the first wrapped
+error, not the message or further wraps. It does not cover code that
+formatting itself can run, such as a user-defined `Error`, `String` or
+`Format` method.
 
 The string translation also accepts a comparison of an error with a
 package-level variable that `errors.New` initializes, such as

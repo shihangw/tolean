@@ -179,6 +179,7 @@ def _root_.tolean.Go.Panic.name : tolean.Go.Panic → String
   | .nilMapWrite => "nilMapWrite"
   | .divideByZero => "divideByZero"
   | .negativeShift => "negativeShift"
+  | .sliceToArray => "sliceToArray"
 
 /-- An operation on its printed arguments. The translator gives each one the
 number of arguments it takes, and the printer writes nothing for others. -/
