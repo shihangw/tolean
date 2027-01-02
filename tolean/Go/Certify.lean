@@ -1246,8 +1246,11 @@ function of the proved path with the reason. It is an error only when no
 function qualifies. -/
 def certify (files : List (String × String)) (cfg : Translate.Config)
     (leanModule transNs certNs : String) : Except String Certificate := do
+  let (components, transNs) ← Translate.parseNamespace transNs
+  let (certComponents, certNs) ← Translate.parseNamespace certNs
+  let cfg := { cfg with roots := cfg.roots.map Translate.goName }
   let parsed ← files.mapM fun (path, src) =>
-    match parse src with
+    match Translate.parseGo src with
     | .ok f => .ok (path, f)
     | .error e => .error (e.render path)
   let pkg ← Translate.readPkg parsed
@@ -1304,8 +1307,9 @@ def certify (files : List (String × String)) (cfg : Translate.Config)
   -- How deep the calls of each covered function without a loop go.
   let mut depths : List (String × Nat) := []
   -- The loop lemmas write the printed code in the namespace of the certificate.
+  let captured := Translate.capturedModelNames pkg cfg components [certComponents]
   let names : tolean.IR.Names := {
-    clashes := prog.names ++ Translate.capturedModelNames pkg cfg transNs [certNs]
+    clashes := prog.names ++ captured
     namespacePrefix := s!"_root_.{transNs}." }
   for d in ir do
     let .function name params ret body := d | continue
@@ -1466,8 +1470,8 @@ def certify (files : List (String × String)) (cfg : Translate.Config)
     "",
     s!"namespace {certNs}",
     "",
-    "open tolean.Go.Certify",
-    "open tolean.Go.Eval (Val)",
+    s!"open {if captured.contains "tolean" then "_root_." else ""}tolean.Go.Certify",
+    s!"open {if captured.contains "tolean" then "_root_." else ""}tolean.Go.Eval (Val)",
     ""] ++
     -- A link theorem unfolds the IR of the whole package. Its depth grows
     -- with list and tuple width and with call depth, so every package with
@@ -1493,7 +1497,10 @@ def certify (files : List (String × String)) (cfg : Translate.Config)
     s!"/-- `Pure.lean` gives `ir` for `{tree}`: the kernel runs the translator. -/",
     s!"theorem translated : (tolean.Go.Pure.translateFuncs {tree} order).map (·.1) = ir := by",
     "  decide +kernel",
-    ""] ++ directProof ++ theorems.toList.intersperse "" ++ ["", s!"end {certNs}", ""])
+    ""] ++ directProof ++     -- Each loop lemma opens the model itself.
+    (theorems.toList.map fun t => if captured.contains "tolean" then
+      t.replace "open tolean in\n" "open _root_.tolean in\n" else t).intersperse "" ++
+    ["", s!"end {certNs}", ""])
   let all := skipped.isEmpty && functions.all covered.contains
   return { text, covered, skipped, all, storeEntries }
 

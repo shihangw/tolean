@@ -265,6 +265,7 @@ def translateUnit (u : Job) (read : String → Except String String)
   | .go s files =>
     let sources ← files.mapM fun f => return (f, ← read f)
     let cfg ← goConfig s sources
+    let (_, ns) ← Go.Translate.parseNamespace ns
     return { output, module, ns, lean := ← Go.Translate.translate sources cfg ns }
   | .sql s queryFile migrations =>
     let text ← read queryFile
@@ -380,7 +381,7 @@ def unitWrites (u : Job) (read : String → Except String String) (result : Exce
     let sources ← ok (files.mapM fun f => return (f, ← read f))
     let cfg ← ok (goConfig s sources)
     let cert := certPath t.output
-    let certNs := t.ns ++ "Cert"
+    let certNs := Go.Translate.certNamespace t.ns
     let c ← ok (Go.Certify.certify sources cfg t.module t.ns certNs)
     let certModule ← ok (moduleOf u.moduleRoot cert)
     let m := Chain.withCertificate m cert c.text certModule certNs

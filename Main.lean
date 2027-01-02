@@ -167,8 +167,7 @@ removes a certificate that a former run wrote. -/
 def certifyGoAfterTranslate (cfg : Go.Translate.Config) (sources : List (String × String))
     (output ns : String) : IO UInt32 := do
   let path := certPath output
-  -- `«Go»Cert` is not a name, so the suffix goes inside the quotes.
-  let certNs := if ns.endsWith "»" then s!"{(ns.dropEnd 1).toString}Cert»" else ns ++ "Cert"
+  let certNs := Go.Translate.certNamespace ns
   match Go.Certify.certify sources cfg ns ns certNs with
   | .ok c =>
     IO.FS.writeFile path c.text
@@ -194,6 +193,11 @@ partial def translateGo (cfg : Go.Translate.Config) (certify : Bool := false) :
     translateGo { cfg with erasePackages := cfg.erasePackages ++ [p] } certify rest
   | output :: ns :: files@(_ :: _) => do
     let sources ← files.mapM fun (path : String) => do return (path, ← IO.FS.readFile path)
+    let ns ← match Go.Translate.parseNamespace ns with
+      | .ok (_, ns) => pure ns
+      | .error message =>
+        IO.eprintln message
+        return 1
     match Go.Translate.translate sources cfg ns with
     | .ok lean =>
       IO.FS.writeFile output lean

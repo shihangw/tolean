@@ -1083,12 +1083,13 @@ def leanNames : List (String × String) :=
    ("pure", "Pure.pure"), ("Unit", "Unit")]
 
 /-- Write the Lean name `name` (or `name.rest`), from the root when the source
-declares the same name. `table` gives the full names. -/
+declares the same name, or when `clashes` lists all of `name`. `table` gives
+the full names. -/
 def leanNameIn (table : List (String × String)) (names : Names) (name : String) : String :=
   let (head, rest) := match name.splitOn "." with
     | h :: t => (h, String.join (t.map ("." ++ ·)))
     | [] => (name, "")
-  if names.clashes.contains head then s!"_root_.{(table.lookup head).getD head}{rest}"
+  if names.clashes.contains head || names.clashes.contains name then s!"_root_.{(table.lookup head).getD head}{rest}"
   else name
 
 /-- Write a Lean name of the shared part of the output. -/
@@ -1148,7 +1149,7 @@ class PrintTy (T : Type) where
   stringLit : Names → String → String := fun _ s => Sexp.quote s
   /-- The position `index`, a `Nat`, as a value of the type that the
   language gives the index of an array, such as `JSNumber.ofSafeInt` of it. -/
-  indexValue : Names → String → String := fun names i => s!"({leanName names "Int"}.ofNat {i})"
+  indexValue : Names → String → String := fun names i => s!"({leanName names "Int.ofNat"} {i})"
   /-- A sort of the list `xs` by the comparator `fn`, a function of two
   elements, both as printed code. By default the comparator gives whether
   the first may come before the second, as `List.mergeSort` reads it. A
@@ -1572,9 +1573,9 @@ def Expr.print (names : Names) : Expr T E → String
       s!"({leanName names "List.mapIdx"} {fn} {xs})"
     | .findIndex =>
       -- The position of the first element that passes, or `-1`.
-      let int := leanName names "Int"
+      let ofNat := leanName names "Int.ofNat"
       PrintTy.indexValue (T := T) names
-        s!"((({leanName names "List.findIdx?"} {fn} {xs}).map {int}.ofNat).getD (-1))"
+        s!"((({leanName names "List.findIdx?"} {fn} {xs}).map {ofNat}).getD (-1))"
     | .findLast => s!"({leanName names "List.find?"} {fn} ({leanName names "List.reverse"} {xs}))"
     | .sortWith other =>
       let elemTy := elem.print names
@@ -1659,7 +1660,7 @@ def Expr.print (names : Names) : Expr T E → String
   | .intOp op a b => s!"({a.print names} {op.symbol} {b.print names})"
   | .order op a b => s!"{a.print names} {op.symbol} {b.print names}"
   | .division op a b =>
-    s!"({leanName names "Int"}.{op.name} {argument (a.print names)} {argument (b.print names)})"
+    s!"({leanName names s!"Int.{op.name}"} {argument (a.print names)} {argument (b.print names)})"
   | .eq a b => s!"{a.print names} = {b.print names}"
   | .ne a b => s!"{a.print names} ≠ {b.print names}"
   | .propAnd p q => s!"({p.print names}) ∧ ({q.print names})"
@@ -1900,7 +1901,7 @@ def printFunction (names : Names) (name : String) (params : List (String × Ty T
   -- it out, as a call in the source may.
   let leanParams := params.map fun (param, type) =>
     let default := match type with
-      | .optional (.option _) => s!" := {leanName names "JSNullish"}.undefined"
+      | .optional (.option _) => s!" := {leanName names "JSNullish.undefined"}"
       | .optional _ => s!" := {leanName names "none"}"
       | _ => ""
     s!"({identName param} : {type.print names}{default})"
@@ -1922,7 +1923,7 @@ def Decl.print (names : Names) : Decl T E → String
     "\n".intercalate (s!"structure {identName name}{generic} where" ::
       kept.map fun (field, type) =>
         let default := match type with
-          | .optional (.option _) => s!" := {leanName names "JSNullish"}.undefined"
+          | .optional (.option _) => s!" := {leanName names "JSNullish.undefined"}"
           | .optional _ => s!" := {leanName names "none"}"
           | _ => ""
         s!"  {identName field} : {type.print names}{default}")
