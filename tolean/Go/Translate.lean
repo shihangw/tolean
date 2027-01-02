@@ -3687,9 +3687,8 @@ any other function runs (Go specification, "Package initialization"). The
 output writes only what the roots reach. `checkInitialization` looks at the
 rest, by its form alone: it follows no values, calls or loops.
 
-* It refuses `panic`, `os.Exit` or `log.Fatal` as a statement that is
-  certainly reached, and a constant index outside a literal, since these fail
-  each time.
+* It refuses `panic`, `os.Exit` or `log.Fatal` as a statement that an `init`
+  function certainly reaches, in a file that Go cannot leave out of a build.
 * It is silent about a list of forms that cannot fail.
 * For everything else it notes the assumption that it finishes normally.
 
@@ -3699,13 +3698,8 @@ roots read. -/
 /-- Where code may fail, and what it does there. -/
 private abbrev Doubts := List (Span × String)
 
-private structure Init where
-  /-- The names that code assigns as a whole, or takes the address of. -/
-  written : List String
-  /-- The names that the body being checked declares. -/
-  locals : List String := []
-
-private abbrev InitM := ReaderT Init TM
+/-- The names that the body being checked declares. -/
+private abbrev InitM := ReaderT (List String) TM
 
 /-- The statements directly in `s`, and its expressions. -/
 private def parts : Stmt → List Stmt × List Expr
@@ -3762,7 +3756,7 @@ private def declares : Stmt → List String
 /-- Whether `n` means what Go declares it to mean outside every package. -/
 private def isPredeclared (n : String) : InitM Bool := do
   let pkg := (← getThe TState).pkg
-  return !(← read).locals.contains n && !pkg.funcs.any (·.name == n) && !pkg.values.any (·.name == n) &&
+  return !(← read).contains n && !pkg.funcs.any (·.name == n) && !pkg.values.any (·.name == n) &&
     !pkg.types.any (·.name == n)
 
 /-- The import path of `e`, when it names a package here. -/
@@ -3778,7 +3772,7 @@ private partial def underlyingExpr (t : Expr) (fuel : Nat := 32) : InitM Expr :=
   match t with
   | .paren _ a => underlyingExpr a fuel
   | .ident _ n =>
-    if (← read).locals.contains n || fuel == 0 then return t
+    if (← read).contains n || fuel == 0 then return t
     let some td := (← getThe TState).pkg.types.find? (·.name == n) | return t
     underlyingExpr td.type (fuel - 1)
   | _ => return t
@@ -3816,7 +3810,7 @@ private def isConstantOperand (e : Expr) : InitM Bool := do
   | .lit .. => return true
   | .ident _ n =>
     if ["nil", "true", "false"].contains n then isPredeclared n
-    else return !(← read).locals.contains n && (← getThe TState).goConsts.any (·.1 == n)
+    else return !(← read).contains n && (← getThe TState).goConsts.any (·.1 == n)
   | _ => return false
 
 private def isNewError (e : Expr) : InitM Bool := do
@@ -3825,13 +3819,7 @@ private def isNewError (e : Expr) : InitM Bool := do
 
 /-- A value that formatting prints without a method of this package. -/
 private def isPrintable (e : Expr) : InitM Bool := do
-  if (unparen e matches .lit ..) || (← isNewError e) then return true
-  let some n := identName e | return false
-  if (← read).locals.contains n || (← read).written.contains n then return false
-  let some v := (← getThe TState).pkg.values.find? (·.name == n) | return false
-  match v.type, v.value with
-  | none, some value => isNewError value
-  | _, _ => return false
+  return (unparen e matches .lit ..) || (← isNewError e)
 
 /-- A pattern of plain characters, simple classes, groups, `?*+|^$` and
 escaped punctuation, which `regexp.MustCompile` and `MustCompilePOSIX` both
@@ -3855,19 +3843,31 @@ private partial def simplePattern (open_ : Nat) (atom : Bool) : List Char → Bo
     else if "|^$".contains c then simplePattern open_ false r
     else !"\\]{}".contains c && simplePattern open_ true r
 
-/-- A package-level map that its declaration makes, and that no code
-replaces. -/
-private def isMadeMap (e : Expr) : InitM Bool := do
-  let some n := identName e | return false
-  if (← read).locals.contains n || (← read).written.contains n then return false
-  let some v := (← getThe TState).pkg.values.find? (·.name == n) | return false
-  let some value := v.value | return false
-  let type ← match unparen value with
-    | .composite _ (some t) _ => pure t
-    | .call _ (.ident _ "make") (t :: _) _ => pure t
-    | _ => return false
-  let .mapType _ key _ ← underlyingExpr (v.type.getD type) | return false
-  isPlainKey key
+/-- An upper bound on the bytes of a value of the type `t`, where there is a
+simple one. A type of another package counts as a large struct. -/
+private partial def sizeBound (t : Expr) (fuel : Nat := 16) : InitM (Option Nat) := do
+  let fuel + 1 := fuel | return none
+  match t with
+  | .paren _ a => sizeBound a fuel
+  | .star .. | .sliceType .. | .mapType .. | .funcType .. | .interfaceType .. => return some 24
+  | .selector .. => return some 1024
+  | .arrayType _ n element =>
+    let some k ← (constantInt n : TM _) | return none
+    return (← sizeBound element fuel).map (k.toNat * ·)
+  | .structType _ fields =>
+    let sizes ← (structFieldNames fields).mapM fun (_, type) => sizeBound type fuel
+    return sizes.foldl (fun total size => return (← total) + (← size)) (some 0)
+  | .ident _ n =>
+    if (← read).contains n then return none
+    let some td := (← getThe TState).pkg.types.find? (·.name == n) | return some 24
+    sizeBound td.type fuel
+  | _ => return none
+
+/-- Whether `count` values of these types surely fit in memory. -/
+private def fits (count : Nat) (types : List Expr) : InitM Bool := do
+  if count == 0 then return true
+  let sizes ← types.mapM fun t => sizeBound t
+  return (sizes.foldl (fun total size => return (← total) + (← size)) (some 0)).any (count * · ≤ 2 ^ 26)
 
 mutual
 
@@ -3885,7 +3885,7 @@ private partial def doubts (e : Expr) : InitM Doubts := do
       | .star _ a => a
       | a => a
     let some n := identName type | doubt "a field or a method of a value"
-    if !(← read).locals.contains n && (← getThe TState).pkg.types.any (·.name == n) then return []
+    if !(← read).contains n && (← getThe TState).pkg.types.any (·.name == n) then return []
     doubt "a field or a method of a value"
   | .unary _ op a =>
     if op == "<-" then doubt "a channel receive" else doubts a
@@ -3939,6 +3939,8 @@ private partial def compositeDoubts (s : Span) (type : Option Expr) (elts : List
         | some (.ident _ n) => isPredeclared n
         | _ => pure false
       return (if field then [] else [(s, "a literal with this key")]) ++ (← doubts value)
+  if (kind matches .arrayType .. | .structType ..) && !(← fits 1 [kind]) then
+    return [(s, "a value that may not fit in memory")]
   let hashable ← match kind with
     | .mapType _ keyType _ => isPlainKey keyType
     | _ => pure true
@@ -3950,9 +3952,20 @@ private partial def callDoubts (s : Span) (callee : Expr) (args : List Expr) : I
   | .ident _ n =>
     if ← isPredeclared n then
       match n, args with
-      | "make", _ :: sizes =>
-        if ← sizes.allM smallConstant then return [] else return [(s, "the size of this make")]
-      | "new", [t] => if ← isType t then return [] else return ← doubts t
+      | "make", type :: sizes =>
+        let count ← sizes.foldlM (init := some 0) fun count size => do
+          unless ← smallConstant size do return none
+          return count.map (max · ((← (constantInt size : TM _)).getD 0).toNat)
+        let parts ← match ← underlyingExpr type with
+          | .sliceType _ element => pure [element]
+          | .mapType _ key value => pure [key, value]
+          | _ => pure [type]
+        if let some count := count then
+          if ← fits count parts then return []
+        return [(s, "the size of this make")]
+      | "new", [t] =>
+        unless ← isType t do return ← doubts t
+        if ← fits 1 [t] then return [] else return [(s, "a value that may not fit in memory")]
       | "len", _ | "cap", _ | "append", _ => return ← allDoubts args
       | _, _ => pure ()
     if ← isBasicType callee then return ← allDoubts args
@@ -3969,7 +3982,7 @@ private partial def callDoubts (s : Span) (callee : Expr) (args : List Expr) : I
     let name := s!"a call of {q}.{fn}"
     if path == "regexp" && (fn == "MustCompile" || fn == "MustCompilePOSIX") then
       let st ← getThe TState
-      let locals := (← read).locals
+      let locals ← read
       if let [pattern] := args.filter fun a => !(exprIdents a).any locals.contains then
         if let some (.str text, _) := Eval.constExpr st.goNames st.goTypes st.goConsts none pattern then
           if simplePattern 0 false text.toList then return []
@@ -3987,8 +4000,7 @@ end
 private def targetDoubts (target : Expr) : InitM Doubts := do
   match unparen target with
   | .ident .. => return []
-  | .index s obj key =>
-    if ← isMadeMap obj then doubts key else return [(s, "a write through an index")]
+  | .index s _ _ => return [(s, "a write through an index")]
   | e => return [(e.span, "a write to a field or through a pointer")]
 
 /-- What in the statement may fail. -/
@@ -4004,7 +4016,12 @@ private partial def statementDoubts (s : Stmt) : InitM Doubts := do
     let targets ← if op == ":=" then pure [] else pure (← lhs.mapM targetDoubts).flatten
     return operator ++ targets ++ (← allDoubts rhs)
   | .incDec _ _ target => targetDoubts target
-  | .decl .. => allDoubts (parts s).2
+  | .decl _ (.mk _ _ specs) =>
+    -- A local variable without a value takes the room of its type.
+    for spec in specs do
+      if let .value at_ names (some type) [] := spec then
+        unless ← fits names.length [type] do return [(at_, "a variable that may not fit in memory")]
+    allDoubts (parts s).2
   | .ifStmt _ init cond body els =>
     return (← all init.toList) ++ (← doubts cond) ++ (← all (body :: els.toList))
   | .forStmt .. | .range .. => return [(s.span, "a loop")]
@@ -4012,44 +4029,10 @@ private partial def statementDoubts (s : Stmt) : InitM Doubts := do
   | .deferStmt .. => return [(s.span, "a defer")]
   | .ret .. | .brk _ | .cont _ => return [(s.span, "a jump")]
 
-/-- The expressions that Go evaluates whenever it evaluates `e`. -/
-private partial def evaluated (e : Expr) : InitM (List Expr) := do
-  let next ← match e with
-    | .binary _ "&&" a _ | .binary _ "||" a _ => pure [a]
-    -- `len` and `cap` of an array can leave it alone.
-    | .call _ (.ident _ "len") _ _ | .call _ (.ident _ "cap") _ _ => pure []
-    | .call _ (.selector _ (.ident _ "unsafe") _) _ _ => pure []
-    | e => pure (children e)
-  return e :: (← next.mapM evaluated).flatten
-
-/-- A constant index or bound outside the literal that it is applied to. -/
-private def outsideLiteral (e : Expr) : InitM Bool := do
-  let length (x : Expr) : InitM (Option Int) := do
-    let .composite _ (some t) elts := unparen x | return none
-    match ← underlyingExpr t with
-    | .sliceType .. => return if elts.any (· matches .keyValue ..) then none else some elts.length
-    | .arrayType _ n _ => constantInt n
-    | _ => return none
-  match e with
-  | .index _ x i =>
-    let (some n, some k) := (← length x, ← (constantInt i : TM _)) | return false
-    return k < 0 || n ≤ k
-  | .sliceExpr _ x lo hi =>
-    let some n ← length x | return false
-    let low ← lo.bindM fun l => (constantInt l : TM _)
-    let high ← hi.bindM fun h => (constantInt h : TM _)
-    return low.any (fun l => l < 0 || high.getD n < l) || high.any (fun h => h < 0 || n < h)
-  | _ => return false
-
 /-- Refuse the package: the code at `s` fails each time it starts. -/
 private def failsAlways {A : Type} (what : String) (s : Span) (reason : String) : InitM A := do
   throwThe String (s!"{(← getThe TState).file}:{s.start.line}:{s.start.col}: {what} fails each time " ++
     s!"the package starts: {reason}. Go runs it before any other function, and the output leaves it out")
-
-private def refuseOutside (what : String) (es : List Expr) : InitM Unit := do
-  for e in es do
-    for x in ← evaluated e do
-      if ← outsideLiteral x then failsAlways what x.span "an index is out of the range of a literal"
 
 /-- Refuse a statement that stops the program. -/
 private def refuseStop (what : String) (s : Stmt) : InitM Unit := do
@@ -4064,6 +4047,24 @@ private def refuseStop (what : String) (s : Stmt) : InitM Unit := do
     if stops then failsAlways what at_ s!"it calls {(identName q).getD ""}.{fn}"
   | _ => pure ()
 
+/-- Whether Go may leave the file out of a build: by a constraint line, by its
+name (`go/build`, `goodOSArchFile`), or because it needs cgo. -/
+private def mayBeLeftOut (pkg : Pkg) (path source : String) : Bool :=
+  let name := (path.splitOn "/").getLast!
+  let tags := (((name.splitOn ".").head!.splitOn "_").drop 1).reverse
+  let oses := ["aix", "android", "darwin", "dragonfly", "freebsd", "hurd", "illumos", "ios", "js",
+    "linux", "nacl", "netbsd", "openbsd", "plan9", "solaris", "wasip1", "windows", "zos"]
+  let arches := ["386", "amd64", "amd64p32", "arm", "armbe", "arm64", "arm64be", "loong64", "mips",
+    "mipsle", "mips64", "mips64le", "mips64p32", "mips64p32le", "ppc", "ppc64", "ppc64le", "riscv",
+    "riscv64", "s390", "s390x", "sparc", "sparc64", "wasm"]
+  let constrained := (source.splitOn "\n").any fun line =>
+    let line := line.trimAscii.toString
+    line.startsWith "//go:build" ||
+      line.startsWith "//" && (line.drop 2).toString.trimAscii.toString.startsWith "+build"
+  constrained || name.startsWith "_" || name.startsWith "." || name.endsWith "_test.go" ||
+    tags.head?.any (fun tag => oses.contains tag || arches.contains tag) ||
+    pkg.importsAs path "C" "C"
+
 /-- The comment line for what the check of one declaration assumes. -/
 private def assumption (what : String) (found : Doubts) : InitM (Option String) := do
   if found.isEmpty then return none
@@ -4074,23 +4075,11 @@ private def assumption (what : String) (found : Doubts) : InitM (Option String) 
 
 /-- Check the variables and `init` functions of the package. Gives the comment
 lines for what it assumes, and refuses what always fails. `skipped` gives the
-bodies that the parser did not read. -/
-private def checkInitialization (pkg : Pkg) (cfg : Config) (decls : List Decl)
+bodies that the parser did not read, and `optional` the files that Go may
+leave out, which never refuse the package. -/
+private def checkInitialization (pkg : Pkg) (cfg : Config) (decls : List Decl) (optional : List String)
     (skipped : List (String × String × Span × List String)) : Except String (List String) := do
   let reached := closure pkg cfg.roots
-  let values := pkg.values.filterMap (·.value)
-  let bodies := pkg.funcs.map (·.body) ++ (values.flatMap within).filterMap fun
-    | .funcLit _ _ body => some body
-    | _ => none
-  let code := bodies.flatMap statements
-  let assigned := code.flatMap fun
-    | .assign _ op l _ => if op == ":=" then [] else l.filterMap identName
-    | .range _ (some "=") k v _ _ => (k.toList ++ v.toList).filterMap identName
-    | _ => []
-  let addressed := (values ++ code.flatMap (parts · |>.2)).flatMap within |>.filterMap fun
-    | .unary _ "&" a => identName a
-    | _ => none
-  let written := assigned ++ addressed ++ skipped.flatMap fun (_, _, _, names) => names
   let prog := Eval.program decls
   let start : TState := {
     pkg, cfg
@@ -4109,27 +4098,20 @@ private def checkInitialization (pkg : Pkg) (cfg : Config) (decls : List Decl)
       let some e := v.value | continue
       let what := s!"the first value of the package-level variable '{v.name}'"
       enter v.file []
-      refuseOutside what [e]
       lines := lines ++ (← assumption what (← doubts e)).toList
     for f in pkg.funcs do
       unless f.name == "init" && f.recv.isNone do continue
       let what := s!"the 'init' function at {f.file}:{f.span.start.line}:{f.span.start.col}"
       let locals := (statements f.body).flatMap declares
       enter f.file locals
-      let line ← withReader (fun i => { i with locals }) do
+      let line ← withReader (fun _ => locals) do
         let top := match f.body with
           | .block _ ss => ss
           | s => [s]
         let mut found := []
         for s in top do
           -- Reached for certain while nothing before it can fail.
-          if found.isEmpty then
-            refuseStop what s
-            refuseOutside what (match s with
-              | .ifStmt _ none cond _ _ => [cond]
-              | .forStmt .. | .range .. | .switchStmt .. | .typeSwitch .. | .deferStmt .. | .block ..
-              | .ifStmt .. => []
-              | s => (parts s).2)
+          if found.isEmpty && !optional.contains f.file then refuseStop what s
           found := found ++ (← statementDoubts s)
         assumption what found
       lines := lines ++ line.toList
@@ -4138,7 +4120,7 @@ private def checkInitialization (pkg : Pkg) (cfg : Config) (decls : List Decl)
       enter file []
       lines := lines ++ (← assumption what [(span, "a body that tolean does not read")]).toList
     return lines
-  return (← (all.run { written }).run' start)
+  return (← (all.run []).run' start)
 
 def translatePkg (pkg : Pkg) (cfg : Config) (ns : String) (sources : List String)
     (idents : List String := []) (decls : List Decl := []) : Except String String := do
@@ -4392,7 +4374,9 @@ def translate (files : List (String × String)) (cfg : Config) (ns : String) : E
   let decls := Pointers.lower (parsed.flatMap (·.2.decls))
   let text ← translatePkg pkg cfg ns (files.map (·.1)) idents decls
   -- After the translation, whose errors say more.
-  let notes ← checkInitialization all cfg decls <| (deferred.filter (·.2.name == "init")).map fun (path, d) => (path, d.name, d.error.span, d.skipped)
+  let optional := files.filterMap fun (path, source) =>
+    if mayBeLeftOut all path source then some path else none
+  let notes ← checkInitialization all cfg decls optional <| (deferred.filter (·.2.name == "init")).map fun (path, d) => (path, d.name, d.error.span, d.skipped)
   -- The notes follow the first line, which says where the output comes from.
   let (first, rest) := match text.splitOn "\n" with
     | first :: rest => (first, rest)
