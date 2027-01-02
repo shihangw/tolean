@@ -553,7 +553,24 @@ could change the result, it refuses the call.
 For example, a conversion, a shift by a nonnegative constant or a division
 by a nonzero constant can disappear when its operands are safe. The same
 holds for selected library calls such as `strconv.Itoa` and `math.Sqrt`.
-`strconv.Itoa(xs[i])` keeps the index check, not the conversion.
+`strconv.Itoa(xs[i])` keeps the index check, not the conversion. Floating
+division does not need a check, but an integer division inside a conversion
+to a float does. A function literal creates a function without running it.
+A map literal evaluates keys and values. Tolean refuses keys that can contain
+an interface, since hashing one can panic.
+
+Only the expression forms the translator recognizes and the functions in
+[the table in Translate.lean](../../tolean/Go/Translate.lean) can be left
+out. The table checks the import path and any argument restrictions. For
+example, an append by `strconv.AppendInt` needs a fresh destination and a
+constant base from 2 through 36. A call of `math/bits.Div64` needs constants
+that rule out division by zero and quotient overflow. A callback such as
+the one in `strings.Map` must be a known safe function of `unicode`.
+
+The output can omit `errors.Is`, `errors.As` and `errors.Unwrap` only when
+no user method can run. For example, `errors.Is(err, nil)` stops at the nil
+test. An error parameter alone gives no such guarantee for `errors.Unwrap`.
+When `errors.As` can write its target, the target must be fresh.
 A nested `fmt.Sprint` or `fmt.Sprintf` needs operands that the formatter can
 print without calling user methods.
 
@@ -572,7 +589,8 @@ A conversion from a slice to an array, such as `[4]int(xs)` or `A(xs)` for
 `type A [4]int`, copies the first four elements. It panics if the slice has
 fewer than four, even when the call discards the array. The check uses the
 length, not the capacity. As in Go, `len(A(xs))` for a slice variable is a
-constant and does not evaluate the conversion.
+constant and does not evaluate the conversion. The same holds for
+`len(A(xs[i:]))` when evaluating the operand would make no calls or receives.
 
 The checks include a negative shift count, a zero integer divisor, a low
 bound outside the length in `xs[i:]` and a call of `err.Error()` on a nil
