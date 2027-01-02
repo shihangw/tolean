@@ -991,8 +991,8 @@ whose body calls a helper in each of thirteen branches still exhausts Lean's
 default heartbeat limit, and then Lean rejects its certificate
 ([#628](https://github.com/shihangw/tolean/issues/628)).
 
-A function that uses a struct that holds a struct has a theorem only within
-limits, because a proof that Lean rejects takes the other theorems with it.
+A function that uses a struct that holds a struct, directly or through a
+call, has a theorem only within limits, because a proof that Lean rejects takes the other theorems with it.
 It may have at most 8 branches and 16 tests before a panic. Each such struct
 may have at most 64 fields of basic types in all and 32 of its own. A
 comparison counts more as the struct grows: with 16 such fields a function may

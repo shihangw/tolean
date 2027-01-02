@@ -1289,8 +1289,8 @@ def recDepth (loopFree : Bool) (lines : Nat) : Option Nat :=
 /-! ### Nested structs
 
 A proof that Lean rejects takes the other theorems of the file with it. So a
-function that uses a struct that holds a struct gets a theorem only within
-limits that we measured. The limits are in the certificate only: the function
+function that uses a struct that holds a struct, directly or through a call,
+gets a theorem only within limits that we measured. The limits are in the certificate only: the function
 is still translated. Such a function had no theorem before it was admitted,
 so no limit here takes one away. -/
 
@@ -1383,6 +1383,9 @@ def certify (files : List (String × String)) (cfg : Translate.Config)
         | _ => false
     then some name else none
   let leaves := leafCounts prog holders (ordered.map (·.1))
+  -- The functions that use one, directly or through a call, with the size of
+  -- the largest.
+  let mut nestedUsers : List (String × Nat) := []
   -- A large one has no encoder: Lean rejects the decoder of a struct with
   -- more than 32 fields, and the functions that use it have no theorem.
   let structs := ordered.filter fun (name, _) =>
@@ -1427,8 +1430,11 @@ def certify (files : List (String × String)) (cfg : Translate.Config)
     namespacePrefix := s!"_root_.{transNs}." }
   for d in ir do
     let .function name params ret body := d | continue
-    let used := (d.refs.map (·.name)).filter holders.contains
+    let used := (d.refs.map (·.name)).filterMap fun r =>
+      if holders.contains r then some ((leaves.lookup r).getD 1) else nestedUsers.lookup r
     let nested := !used.isEmpty
+    let size := used.foldl max 1
+    if nested then nestedUsers := (name, size) :: nestedUsers
     -- A local of the function can take the place of `Id` and its like.
     let locals := (pkg.funcs.find? (·.name == name)).map (·.declares)
     let names := { names with
@@ -1452,7 +1458,7 @@ def certify (files : List (String × String)) (cfg : Translate.Config)
         skipped := skipped ++ [(name, reason)]
         continue
     if nested then
-      if let some reason := nestedLimit (used.foldl (fun m s => max m ((leaves.lookup s).getD 1)) 1) body then
+      if let some reason := nestedLimit size body then
         skipped := skipped ++ [(name, reason)]
         continue
     let cost := if free.contains name then errorCost errorCosts calls params.length body else none

@@ -577,6 +577,15 @@ kind = "Nest"
 }
 add(fmt.Sprintf("%sStraight%d", kind, n), head+"func F(s []Segment, a Segment, i int) Segment {\n\tr := a\n"+body(n, "\tr = s[i+#]\n\tr.From = s[#].To\n")+"\treturn r\n}\n")
 }
+// A function that uses such a struct only through a call.
+callee := head + "func H(n int) int {\n\tvar a Segment\n\treturn a.From.X + n\n}\n\n"
+for _, n := range []int{2, 24} {
+kind := "Struct"
+if n > 8 {
+kind = "Nest"
+}
+add(fmt.Sprintf("%sCaller%d", kind, n), callee+"func F(s []int, i int) int {\n\tr := 0\n"+body(n, "\tif s[#] > i {\n\t\tr += H(s[i])\n\t}\n")+"\treturn r\n}\n")
+}
 for _, width := range []int{2, 8, 16, 32, 40} {
 var fields strings.Builder
 for i := 0; i < width; i++ {

@@ -39,7 +39,9 @@ field. The certificate gives no encoder to a struct with such a field.
 ## Certificates
 
 A proof that Lean rejects takes the other theorems of its file with it. So a
-newly admitted function must not have a proof that Lean may reject.
+newly admitted function must not have a proof that Lean may reject. A function
+is newly admitted when it uses a struct that holds a struct, directly or
+through a call.
 
 `go_join`, which proves a long body one statement at a time, had three gaps.
 It had no encoder for a struct, so it left every struct local to the older
