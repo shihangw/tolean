@@ -32,7 +32,7 @@ code that runs the cases, and a workflow in it can report under the same name.
 Never copy a private case, its name or its output into a public pull
 request, comment or commit.
 
-- When a change alters the output of a private case, push the new output to a branch of `tolean-internal` with the same name as the pull request's branch, before you push here. Merge that branch right after the pull request.
+- When a change alters the output of a private case, push the new output to a branch of `tolean-internal` with the same name as the pull request's branch, before you push here. When the pull request merges, the workflow `private-merge` merges that branch too. If it reports a conflict, merge the branch by hand.
 - Start a run again: `gh workflow run check.yml -R shihangw/tolean-internal -f pull=<number> -f head=<full SHA>`.
 - A private run starts only after the `build` job of ci passes. If that job failed and you re-run it, re-run the workflow `private-corpus` too, or start the run with the command above.
 - A pull request from a fork starts no run, because its code could read the cases. A maintainer reads the code first and then starts the run with that command.

@@ -1,0 +1,36 @@
+# When a pull request merges, this starts the workflow merge.yml in the private
+# repository shihangw/tolean-internal. That one merges the branch there with the
+# same name, which has the private cases for the pull request.
+#
+# It runs on the push to main, because the token is in an environment that only
+# main can use. A pull request from a fork has no branch there, so this skips it.
+name: private-merge
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  start:
+    name: merge the private cases
+    if: github.repository == 'shihangw/tolean'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: private-corpus
+    steps:
+      - name: Start the merge
+        env:
+          GH_TOKEN: ${{ github.token }}
+          # It can start workflows in shihangw/tolean-internal, and nothing else.
+          START_TOKEN: ${{ secrets.TOLEAN_INTERNAL_ACTION_TOKEN }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/pulls" --jq '.[]
+            | select(.merged_at != null and .base.ref == "main")
+            | select(.head.repo.full_name == "shihangw/tolean") | .number' > pulls
+          while read -r pull; do
+            GH_TOKEN=$START_TOKEN gh workflow run merge.yml --repo shihangw/tolean-internal --ref main -f pull="$pull"
+          done < pulls
