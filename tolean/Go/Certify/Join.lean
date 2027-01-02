@@ -218,6 +218,8 @@ theorem ite_boolVal (c : Prop) [Decidable c] (a b : Bool) :
     (if c then Val.bool a else .bool b) = .bool (if c then a else b) := by split <;> rfl
 theorem ite_strVal (c : Prop) [Decidable c] (a b : String) :
     (if c then Val.str a else .str b) = .str (if c then a else b) := by split <;> rfl
+theorem ite_errVal (c : Prop) [Decidable c] (a b : tolean.Go.error) :
+    (if c then Val.err a else .err b) = .err (if c then a else b) := by split <;> rfl
 theorem ite_pairVal (c : Prop) [Decidable c] (a b x y : Val) :
     (if c then Val.pair a b else .pair x y) =
       .pair (if c then a else x) (if c then b else y) := by split <;> rfl
@@ -409,6 +411,7 @@ def encoder (α : Expr) (depth : Nat := maxDepth) : MetaM Expr := do
   | .const ``Int _ => return mkConst ``Val.int
   | .const ``Bool _ => return mkConst ``Val.bool
   | .const ``String _ => return mkConst ``Val.str
+  | .app (.const ``Option _) (.const ``tolean.Go.GoError _) => return mkConst ``Val.err
   | .app (.const ``List _) β =>
     let f ← encoder β depth
     return .lam `xs α (mkApp (mkConst ``Val.slice)
@@ -421,6 +424,7 @@ def decoder (α : Expr) (depth : Nat := maxDepth) : MetaM Expr := do
   | .const ``Int _ => return mkConst ``decInt
   | .const ``Bool _ => return mkConst ``decBool
   | .const ``String _ => return mkConst ``decStr
+  | .app (.const ``Option _) (.const ``tolean.Go.GoError _) => return mkConst ``decErr
   | .app (.const ``List _) β => return mkApp2 (mkConst ``decSlice) β (← decoder β depth)
   | _ => throwError "go_join: no decoder for {α}"
 

@@ -541,7 +541,7 @@ sentinel errors, `errors.Is`, `.Error()`, other uses of `fmt` and errors in
 struct fields or slices stay refused, because Go compares errors by
 identity, which the model leaves out. The
 [decision record](../decisions/2026-12-05-go-errors.md) gives the details,
-and the corpus package `errs` shows the output.
+and the corpus package `errs` shows the output and the certificate.
 
 The string translation accepts extra arguments after the error in
 `fmt.Errorf`. Go evaluates them before the call even though the model does
@@ -895,13 +895,25 @@ then Lean rejects its certificate.
 
 A theorem covers a function whose parameters and result are `int`, `int64`,
 `bool`, `string`, a struct of the package, or a slice of one of these or of
-a slice of one, also
-when it can panic, and a function with several such results. The certificate
+a slice of one. It can also cover a function that can panic or has several
+such results. The certificate
 defines an encoder for each struct, such as `enc.Point`, which gives the
 interpreter's value of a printed `Point`. A slice is encoded element by
 element, and several results are `Val.pair` of the first and the rest, as
-the interpreter returns them. The reasons for the other functions are a
-loop that the certificate cannot prove yet. A function that uses
+the interpreter returns them.
+
+A small function can also take or return an `error`, alone or in a tuple
+such as `(int, error)`. Its theorem relates the translation to the value
+interpreter for every abstract `Go.error` and every evaluation order. It
+covers tests against `nil`, not the identity of Go errors or the execution
+of formatting methods. The certificate uses `Val.err` for an error value,
+including `nil`. A panic is a separate outcome.
+
+This rule also applies to callers. Neither the function nor its helpers
+may loop, index or slice. To limit the work of the link proof, the
+translator counts parameters, IR expressions and bindings, counting each
+helper once per call, and stops at 48 in total. These limits do not apply
+when an error is only a local and no call uses the rule. A function that uses
 package-level variables takes them as parameters and returns their new
 values after its results, in the interpreter and in the printed Lean, so
 its theorem has the form of any other. The
