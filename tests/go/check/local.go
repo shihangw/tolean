@@ -17,15 +17,12 @@ func checkLocalTranslation() error {
 		return err
 	}
 	defer os.RemoveAll(dir)
-	src := filepath.Join(dir, "example.go")
-	out := filepath.Join(dir, "Example.lean")
 	const generic = `func Identity[T any](v T) T { return v }
 `
 	const counter = `type Counter struct{ N int }
 func (c *Counter) Inc() { c.N = c.N + 1 }
 `
-	var failures []error
-	for _, tc := range []struct{ root, body, guard, refusal string }{
+	cases := []struct{ root, body, guard, refusal string }{
 		{"AddOne", generic + `func AddOne(n int) int { return n + 1 }`, `Example.AddOne 4 == 5`, ""},
 		// An `init` function and a function that the roots do not reach can
 		// change a package-level variable before a root reads it (#559).
@@ -122,6 +119,8 @@ const k = 7`, `Example.F == 56`, ""},
 var P = at(0)
 func F() int { return P }`, "", "the first value of 'P' can panic"},
 		{"F", `func F(ys []int) []int { return append([]int{}, ys...) }`, "", "passing a slice with '...' is not supported"},
+		{"F", `func F(ys []int) int { n := 0; for _ := range ys { n++ }; return n }`, "", "this range with ':=' declares no variable"},
+		{"F", `func F(ys []int) int { n := 0; for _, _ := range ys { n++ }; return n }`, "", "this range with ':=' declares no variable"},
 		// `append` can write to an array that another slice shares (#547).
 		{"F", `func F() int { base := make([]int, 0, 4); a := append(base, 1); b := append(base, 2); return a[0]*10 + b[0] }`, "", "append can write to an array that another slice shares"},
 		{"F", `func F() int { xs := make([]int, 0, 4); ys := xs; ys = append(ys, 1); xs = append(xs, 2); return ys[0] }`, "", "another name can share the slice 'ys'"},
@@ -879,16 +878,24 @@ func F() int { return cnt(1, 3) }`, `Shown.text Example.F == "3"`, ""},
 		{"Lookup", `func Lookup(k, q int) (int, bool) { m := make(map[int]int); m[k] = 0; v, ok := m[q]; return v, ok }`, `Example.Lookup 3 3 == (0,true) && Example.Lookup 3 4 == (0,false)`, ""},
 		{"F", `func F(k int) (int,bool) {m := make(map[int]int); m[k]=2; m[k]=7; v,ok := m[k]; return v,ok}`, `Example.F 1 == (7,true)`, ""},
 		{"F", `func F() int {m:=make(map[int]int); a:=m; a[1]=1; v,_:=m[1]; return v}`, "", "cannot be copied"},
-	} {
+	}
+	err = errors.Join(parallel(len(cases), func(i int) error {
+		tc := cases[i]
+		work := filepath.Join(dir, fmt.Sprint(i))
+		if err := os.Mkdir(work, 0o700); err != nil {
+			return err
+		}
+		src := filepath.Join(work, "example.go")
 		if err := os.WriteFile(src, []byte("package example\n"+tc.body+"\n"), 0600); err != nil {
 			return err
 		}
-		args := []string{"--root", tc.root, out, "Example"}
+		args := []string{"--root", tc.root, filepath.Join(work, "Example.lean"), "Example"}
 		if err := checkLocalCase(args, []string{src}, tc.guard, tc.refusal); err != nil {
-			failures = append(failures, fmt.Errorf("%s: %w", tc.body, err))
+			return fmt.Errorf("%s: %w", tc.body, err)
 		}
-	}
-	if err := errors.Join(failures...); err != nil {
+		return nil
+	})...)
+	if err != nil {
 		return err
 	}
 	return checkLocalFiles(dir)

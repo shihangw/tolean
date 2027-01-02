@@ -1,4 +1,5 @@
 import tolean.Go.Translate
+import tolean.Go.Proof.PointerPass
 
 /-!
 A certificate for the translation of one Go package. `tolean translate-go
@@ -25,7 +26,13 @@ certificate compiles, every function that it covers returns what the
 interpreter in `Spec/Eval.lean` returns for the same call, or panics with the
 same panic, for every input and every order of evaluation `late`.
 
-The certificate does not prove that `decls` is what the source says. The Go
+For a package that passes `PointerPass.check`, the certificate first proves
+theorems about the owner form. Then `PointerPass.source_sound` relates each
+entry that needs the pass to the store interpreter on the original declarations.
+Independent functions keep their all-orders theorems on the original tree.
+The manifest lists only the theorems about the original declarations.
+
+The certificate does not prove that the parsed tree is what the source says. The Go
 parser is a `partial def`, so the kernel cannot run it, and it stays a link
 that a test compares with `go/parser`.
 
@@ -34,7 +41,8 @@ theorem, Lean refuses the file.
 
 A theorem covers a function whose parameters and result are `int`, `int64`,
 `bool`, `string`, a struct of the package, or a slice of these or of
-slices of them, or that panics and returns such a value.
+slices of them, or that panics and returns such a value. A small loop-free
+function can also take or return the abstract error value `Go.error`.
 The certificate defines an encoder for each struct, which gives the
 interpreter's value of a printed structure, and a slice maps the encoder of
 its elements. A function with several results returns a tuple, which the
@@ -91,6 +99,7 @@ def encoder (structs : Structs) (ns : String) : IR.Ty → Option (String × Stri
   | .int => some ("Int", "Val.int")
   | .bool => some ("Bool", "Val.bool")
   | .string => some ("String", "Val.str")
+  | .ext .error => some ("_root_.tolean.Go.error", "Val.err")
   | .struct ⟨"", name⟩ =>
     if (structs.lookup name).isSome then
       some (s!"_root_.{ns}.{tolean.IR.identName name}", s!"enc.{tolean.IR.identName name}")
@@ -557,6 +566,20 @@ def bodyIndexDepth (depths : List (String × Nat)) (params : List (String × IR.
   let calls := (callArgs body).map (·.1) ++ es.filterMap (fun | .call r _ => some r.name | _ => none)
   calls.foldl (fun m c => max m ((depths.lookup c).getD 0)) own
 
+/-- An integer list literal and its append must be consecutive bindings in
+one block. A flat list of bindings loses the branch or loop between them.
+An append behind a condition would split the proof at each such list. -/
+private def appendedLiterals (item : String → Bool) : IR.Body → List String
+  | .let n (.list xs .int) (.let m (.ext .sliceAppend [.var x, .list ys .int]) rest) =>
+    let more := appendedLiterals item rest
+    if n == m && n == x && xs.all (literalItem item) && ys.all (literalItem item) then n :: more else more
+  | .let _ _ rest | .letLifted _ _ rest | .letTuple _ _ rest | .letArray _ _ _ rest
+  | .bind _ _ _ rest | .bindLift _ _ _ _ rest | .letBorrow _ _ _ _ _ _ rest => appendedLiterals item rest
+  | .ite _ a b | .letState _ a b | .matchTag _ _ _ _ _ a b | .matchNull _ _ a b
+  | .handle a _ b | .fold _ _ a _ b _ | .letCall _ _ _ _ _ _ _ a _ b =>
+    appendedLiterals item a ++ appendedLiterals item b
+  | _ => []
+
 /-- Why the function with `params`, result `ret` and `body` indexes in a
 way that the link proof cannot afford, or `none` when it can (#406, #425).
 The proof unfolds and splits each index again, and when an index takes its
@@ -580,7 +603,10 @@ each of these holds:
   parameters that hold no slice, a local that indexes one of them once, or
   an index of one of them, where none is bound again. A single write to a
   flat slice is no binding, but a write to a slice of slices or strings
-  that the function also reads is.
+  that the function also reads is. An integer list literal can also have
+  one append of literal items as its only other binding, immediately after
+  the literal in the same block (`appendedLiterals`). A function that uses
+  this has at most four index checks on any slice.
 - An index that ends in a byte of a string reads at most three levels.
 - An index in a loop body reads at most three levels.
 - Outside a loop, an index of a local list literal reads one level, and
@@ -638,10 +664,19 @@ def deepIndex (free : List String) (depths : List (String × Nat)) (params : Lis
   -- literal that the proof may index.
   let item (n : String) :=
     params.any (fun (m, t) => m == n && !(t matches .list _)) && once n == 0
-  -- A parameter, or a local with a single binding, the `let` of a list literal
-  -- whose items index nothing.
+  let appended := appendedLiterals item body
+  -- Eight such lists, each read under its own `if` in one loop, exhaust the
+  -- heartbeat limit. Reads of other slices add to the same cost, so count
+  -- them too. Count bounds checks rather than sliceAt: the panic arm can
+  -- repeat the expression that the success arm reads.
+  let checks := es.countP fun
+    | .ext .sliceFault _ => true
+    | _ => false
+  let extended (n : String) :=
+    checks ≤ 4 && appended.contains n && !(params.any (·.1 == n)) && bound.countP (·.1 == n) == 2
+  -- A parameter or a local list literal whose items index nothing.
   let literal (n : String) :=
-    (params.any (·.1 == n) && once n == 0) || (once n == 1 && bound.any fun
+    (params.any (·.1 == n) && once n == 0) || extended n || (once n == 1 && bound.any fun
       | (m, some (.list items _)) => m == n && !(params.any (·.1 == n)) &&
         items.all (literalItem item)
       | _ => false)
@@ -848,6 +883,11 @@ structure LoopCalls where
   /-- For each function with a theorem and no loop, how deep its calls go:
   `0` for one that calls none. -/
   depth : List (String × Nat) := []
+  /-- A mixed package has two IR tables. A loop with calls must use the
+  same table as the link theorem that uses it. -/
+  program : String := "ir"
+  /-- The functions that run a loop, directly or through a call. -/
+  loopUsers : List String := []
   /-- The definitions that unfold a call: `ir` and the printed functions. -/
   defs : List String := []
   /-- The loop lemmas of the functions before this one. -/
@@ -862,14 +902,16 @@ structure LoopCalls where
   encoders : List String := []
 
 /-- The type of `e` where the locals have the types `env`, when it is plain
-to see: a literal, a local, a list with its element type, or an integer
-operation. -/
+to see: a literal, a local, a list with its element type, a struct or an
+integer operation. -/
 def exprTy (env : List (String × IR.Ty)) : IR.Expr → Option IR.Ty
   | .int _ => some .int
   | .bool _ => some .bool
   | .string _ => some .string
   | .var n => env.lookup n
   | .list _ t => some (.list t)
+  | .struct _ ref [] => some (.struct ref)
+  | .structUpdate base _ => exprTy env base
   | .intOp .. => some .int
   | .ext .wrap64 _ => some .int
   | .ext .sliceLen _ => some .int
@@ -931,7 +973,7 @@ def loopLemma (names : tolean.IR.Names) (fname lname : String) (params : List (S
     -- Each local of the state, then each other local that the body reads:
     -- its name, Lean type, encoder and decoder.
     let codec (n : String) : Except String (String × String × String × String) := do
-      let some t := typed.lookup n | throw unsupported
+      let some t := typed.lookup n | throw s!"cannot infer the type of local '{n}' for the loop certificate"
       let some (ty, enc) := encoder calls.structs calls.ns t | throw unsupported
       let some dec := decoder calls.structs t | throw unsupported
       return (n, ty, enc, dec)
@@ -990,7 +1032,7 @@ def loopLemma (names : tolean.IR.Names) (fname lname : String) (params : List (S
     return s!"open tolean in\n" ++
       s!"/-- The loop over `{element}` in `{fname}` runs as the printed `{what}`. -/\n" ++
       (if withCalls then s!"theorem {lname} (fs : List (tolean.DeclRef × List String × tolean.Go.IR.Body))\n" ++
-          s!"    (hfs : fs = tolean.Go.IR.functions ir) (fuel : Nat) (hfuel : {fuelNeed} ≤ fuel)\n"
+          s!"    (hfs : fs = tolean.Go.IR.functions {calls.program}) (fuel : Nat) (hfuel : {fuelNeed} ≤ fuel)\n"
         else s!"theorem {lname} (fs : List (tolean.DeclRef × List String × tolean.Go.IR.Body)) (fuel : Nat)\n") ++
       s!"    (rest : tolean.Go.IR.Body) (info : tolean.IR.LoopInfo tolean.Go.IR.TyExt)\n" ++
       s!"    (ρ : tolean.Go.Eval.Env) (hI : {inv "ρ"})\n" ++
@@ -1012,7 +1054,10 @@ def loopLemma (names : tolean.IR.Names) (fname lname : String) (params : List (S
       s!"  · intro ρ s x hI\n" ++
       s!"    {bindHyps}\n" ++ destruct ++
       -- A callee with a loop runs it through that loop's lemma.
-      (let calleeLoops := withCalls && !calls.loops.isEmpty
+      -- Unrelated loop lemmas unfold decoders that a step with only ordinary
+      -- calls does not need. With a condition loop this can make simp recurse.
+      (let calleeLoops := withCalls && !calls.loops.isEmpty &&
+         callRefs.any calls.loopUsers.contains
        let extra := calls.encoders ++ (if !withCalls then [] else calls.defs) ++
          (if calleeLoops then calls.loops ++ loopSimps else [])
        let extra := extra.eraseDups
@@ -1125,6 +1170,26 @@ def legacyIndex (free : List String) (params : List (String × IR.Ty)) (ret : IR
       | _ => false) ||
     !(es.all allowed))
 
+/-- The proved translator puts errors directly in the signature or among
+multiple results, not in a slice or struct. A panic adds an outer Except. -/
+private def errorSignature (params : List (String × IR.Ty)) (ret : IR.Ty) : Bool :=
+  let isErr := fun (t : IR.Ty) => t matches .ext .error
+  let result := match ret with | .except _ t => t | t => t
+  params.any (fun p => isErr p.2) || match result with
+    | .tuple ts => ts.any isErr
+    | t => isErr t
+
+/-- The first error links unfold small, loop-free bodies. Count a helper
+once per use, since the link proof unfolds each call. A missing cost means
+that a loop, index or larger body lies somewhere in the call tree. -/
+private def errorCost (costs : List (String × Nat)) (calls : List String)
+    (arity : Nat) (body : IR.Body) : Option Nat := do
+  guard (loopsOf body).isEmpty
+  let mut cost := arity + (bodyParts body).1.length + (binders body).length
+  for name in calls do cost := cost + (← costs.lookup name)
+  guard (cost ≤ 48)
+  return cost
+
 /-- Main's reason for leaving out the function `d` (`refusal` on main), or
 `none` when main gives it a theorem. -/
 def legacyRefusal (structs : Structs) (ns : String) (covered free : List String) :
@@ -1132,7 +1197,7 @@ def legacyRefusal (structs : Structs) (ns : String) (covered free : List String)
   | .function _ params ret body =>
     if !(params.all fun (_, t) => (encoder structs ns t).isSome) ||
         (resultCode structs ns ret "").isNone then
-      some "only int, int64, bool, string, struct, slice and tuple parameters and results have a certificate yet"
+      some "this parameter or result type has no certificate yet"
     else if !(body.refs.all fun r => covered.contains r.name || (structs.lookup r.name).isSome) then
       some "it calls a function that has no certificate"
     else if legacyIndex free params ret body then
@@ -1148,7 +1213,7 @@ def refusal (structs : Structs) (ns : String) (covered free : List String) (dept
   | .function _ params ret body =>
     if !(params.all fun (_, t) => (encoder structs ns t).isSome) ||
         (resultCode structs ns ret "").isNone then
-      some "only int, int64, bool, string, struct, slice and tuple parameters and results have a certificate yet"
+      some "this parameter or result type has no certificate yet"
     else if !(body.refs.all fun r => covered.contains r.name || (structs.lookup r.name).isSome) then
       some "it calls a function that has no certificate"
     -- The link proof unfolds and splits each index, and `g[i][j][k]`
@@ -1165,10 +1230,59 @@ structure Certificate where
   skipped : List (String × String)
   /-- Every function of the translation has a theorem. -/
   all : Bool
+  /-- The entries whose source theorem uses the store interpreter. -/
+  storeEntries : List String := []
 
 /-- The interpreter that a certificate's theorems are about, for the chain
 manifest. -/
 def semantics : String × String := ("Go semantics (interpreter)", "tolean.Go.Spec.Eval")
+
+-- The kernel checks this table once. Each source theorem then checks only
+-- its own row, without reducing the pointer pass again.
+private def signatures (d : Run.PointerPass.Shape) : Option String := do
+  let kind : Run.Kind → Option String := fun
+    | .int => some ".int"
+    | .bool => some ".bool"
+    | .str => some ".str"
+    | _ => none
+  let rows ← d.roots.mapM fun g => do
+    let ks ← (d.params g).mapM kind
+    let k ← kind (d.result g)
+    return s!"({Sexp.quote g}, [{", ".intercalate ks}], {k})"
+  return "theorem signatures : tolean.Go.Run.PointerPass.entries source =\n" ++
+    "    [" ++ ",\n     ".intercalate rows ++ "] := rfl"
+
+-- The four strings give the kind, the store argument, the proof that its
+-- value agrees with the encoded argument and the bound needed for that proof.
+private def storeArg (x : String) : IR.Ty → Option (String × String × String × String)
+  | .int => some (".int", s!"(.int {x}, .num \"int\" true 64)",
+      s!"(.int ⟨\"int\", rfl⟩ h{x})", s!" (h{x} : tolean.Go.Run.InRange {x})")
+  | .bool => some (".bool", s!"(.bool {x}, .bool)", "(.bool (.inl rfl))", "")
+  | .string => some (".str", s!"(.str {x}, .string)", "(.str (.inl rfl))", "")
+  | _ => none
+
+private def sourceTheorem (name cname lowered binders args result : String) (xs : List String)
+    (types : List IR.Ty) (ret : IR.Ty) : Option String := do
+  let inputs ← (xs.zip types).mapM fun (x, t) => storeArg x t
+  let (kind, _) ← storeArg "" (match ret with | .except _ t => t | t => t)
+  let kinds := ", ".intercalate (inputs.map (·.1))
+  let ws := ", ".intercalate (inputs.map (·.2.1))
+  let bounds := String.join (inputs.map (·.2.2.2))
+  let proof := inputs.foldr (fun input rest => s!"(.cons (.inl rfl) {input.2.2.1} {rest})") ".nil"
+  return s!"/-- The source call returns the result of `{name}` or raises the same panic. -/\n" ++
+    s!"theorem {cname} {binders}{bounds} :\n" ++
+    s!"    tolean.Go.Run.PointerPass.Matches (tolean.Go.Run.program \{} source) {Sexp.quote name}\n" ++
+    s!"      [{ws}] {kind} ({result}) :=\n" ++
+    s!"  tolean.Go.Run.PointerPass.source_sound (ks := [{kinds}]) (vs := [{args}])\n" ++
+    s!"    checked signatures rfl {proof}\n" ++
+    s!"    ({lowered} (fun _ => false){String.join (xs.map (" " ++ ·))})"
+
+/-- The `maxRecDepth` that a certificate sets, if any, for `lines` lines of
+declarations. -/
+def recDepth (loopFree : Bool) (lines : Nat) : Option Nat :=
+  if lines > 5000 then some 100000
+  else if !loopFree || lines > 1000 then some 20000
+  else none
 
 /-- The certificate of the package in `files` (path and source), translated
 with `cfg` as the Lean module `leanModule` with namespace `transNs`. Each
@@ -1184,8 +1298,19 @@ def certify (files : List (String × String)) (cfg : Translate.Config)
   let pkg ← Translate.readPkg parsed
   -- The translation must succeed, so the printed definitions exist.
   discard <| Translate.translate files cfg transNs
-  let decls := parsed.flatMap (·.2.decls)
+  let source := parsed.flatMap (·.2.decls)
+  let pointed := source.any Pointers.usesPointers
+  -- If the check fails, keep the existing certificates for independent
+  -- functions. In particular, never feed the owner form to that path.
+  let shape := if pointed && Run.PointerPass.check source then Run.PointerPass.infer source else none
+  let decls := if shape.isSome then Pointers.lower source else source
+  let mut entries : List String := []
+  let mut storeEntries : List String := []
   let order := Translate.pureOrder pkg cfg
+  -- A function the proved path already translates from the original tree
+  -- needs no pointer proof, even when the same package has pointer calls.
+  let direct := if shape.isSome then Pure.translateFuncs source order else []
+  let independent := direct.map (·.2.name)
   let ir := (Pure.translateFuncs decls order).map (·.1)
   let prog := Eval.program decls
   let ctx : Pure.Ctx := { program := prog, known := [] }
@@ -1204,6 +1329,9 @@ def certify (files : List (String × String)) (cfg : Translate.Config)
     (structDecoder structs transNs n fs).map fun _ => s!"dec.{tolean.IR.identName n}"
   let mut covered : List String := []
   let mut skipped : List (String × String) := []
+  -- Only newly covered signatures and their callers use the error rule.
+  let mut errorUsers : List String := []
+  let mut errorCosts : List (String × Nat) := []
   -- The functions so far that neither index nor call one that may.
   let mut free : List String := []
   -- The same for main's rules (`legacyIndexFree`), and the functions
@@ -1221,6 +1349,8 @@ def certify (files : List (String × String)) (cfg : Translate.Config)
   let mut theorems : Array String := #[]
   -- The loop lemmas so far: a theorem uses those of its callees too.
   let mut loopNames : List String := []
+  let mut directLoops : List String := []
+  let mut loopUsers : List String := []
   -- How deep the calls of each covered function without a loop go.
   let mut depths : List (String × Nat) := []
   let names : tolean.IR.Names := { clashes := prog.names, namespacePrefix := s!"_root_.{transNs}." }
@@ -1235,7 +1365,8 @@ def certify (files : List (String × String)) (cfg : Translate.Config)
     if legacyIndexFree legacyFree (structs.map (·.1)) name body then
       legacyFree := name :: legacyFree
     -- Main's rules first: a function that they admit keeps main's proof.
-    let legacy := (legacyRefusal structs transNs legacyCovered legacyFree d).isNone
+    let usesError := errorSignature params ret || calls.any errorUsers.contains
+    let legacy := !usesError && (legacyRefusal structs transNs legacyCovered legacyFree d).isNone
     if !legacy then
       if let some reason := refusal structs transNs covered free indexDepths d then
         skipped := skipped ++ [(name, reason)]
@@ -1243,19 +1374,37 @@ def certify (files : List (String × String)) (cfg : Translate.Config)
       if let some reason := branchIndex indexDepths branchy name params body then
         skipped := skipped ++ [(name, reason)]
         continue
-    let .function _ _ _ body := d | continue
-    -- What the proof may use: main's view for a function that main admits.
-    let seen := if legacy then legacyCovered else covered
+    let cost := if free.contains name then errorCost errorCosts calls params.length body else none
+    if let some n := cost then
+      errorCosts := (name, n) :: errorCosts
+    else if usesError then
+      skipped := skipped ++ [(name, "an error parameter or result needs a small body without loops or indexes, including in helpers")]
+      continue
+    -- Keep the earlier proofs' simplification rules unchanged.
+    let seen := if legacy then legacyCovered else if usesError then covered else
+      covered.filter (!errorUsers.contains ·)
     let seenLoops := if legacy then legacyLoopNames else loopNames
+    if usesError then errorUsers := name :: errorUsers
+    let original := independent.contains name
     let calls : LoopCalls := {
+      loopUsers
       depth := if legacy then legacyDepths else depths
       defs := "ir" :: encoders ++
         seen.map fun c => s!"_root_.{transNs}.{tolean.IR.identName c}"
       loops := seenLoops
       structs, ns := transNs, encoders, deep := !legacy }
     -- Each loop sees the types of the locals in its own scope.
-    let lemmas := (loopsTyped params body).zipIdx.mapM fun ((l, locals), i) =>
-      loopLemma names name (tolean.IR.identName s!"{name}_loop{i + 1}") params { calls with locals } l
+    let lemmas := (loopsTyped params body).zipIdx.mapM fun ((l, locals), i) => do
+      let lname := tolean.IR.identName s!"{name}_loop{i + 1}"
+      let lemmaText ← loopLemma names name lname params { calls with locals } l
+      if !original then return [lemmaText]
+      -- A pointer entry may call a direct function, so its loop also needs
+      -- the owner lemma above. The direct theorem uses only the original IR.
+      let directCalls := { calls with
+        locals, program := "originalIR", loops := directLoops,
+        defs := "originalIR" :: calls.defs.tail }
+      let directText ← loopLemma names name ("original." ++ lname) params directCalls l
+      return [lemmaText, directText]
     let lemmas ← match lemmas with
       | .ok ls => pure ls
       | .error reason =>
@@ -1263,7 +1412,10 @@ def certify (files : List (String × String)) (cfg : Translate.Config)
         continue
     let lemmaNames := ((loopsOf body).zipIdx.map fun (_, i) => tolean.IR.identName s!"{name}_loop{i + 1}")
     loopNames := loopNames ++ lemmaNames
-    theorems := theorems ++ lemmas.toArray
+    if original then directLoops := directLoops ++ lemmaNames.map ("original." ++ ·)
+    if !lemmas.isEmpty || body.refs.any (fun r => loopUsers.contains r.name) then
+      loopUsers := name :: loopUsers
+    theorems := theorems ++ lemmas.flatten.toArray
     covered := covered ++ [name]
     -- A struct literal is a reference too, but no call.
     let refDepths := (body.refs.filter fun r => (structs.lookup r.name).isNone).map fun r =>
@@ -1287,32 +1439,84 @@ def certify (files : List (String × String)) (cfg : Translate.Config)
     let result := (resultCode structs transNs ret call).getD ""
     let lname := tolean.IR.identName s!"{name}_link"
     let cname := tolean.IR.identName s!"{name}_cert"
+    let owner := shape.isSome && !original
+    let valueName := if owner then s!"owner.{cname}" else cname
+    let tree := if owner then "lowered" else "decls"
+    let code := if original then "originalIR" else "ir"
+    let translated := if original then "originalTranslated" else "translated"
     -- A function with loops, or one that calls one, rewrites each loop with
     -- its lemma.
-    let loopSet := if (seenLoops ++ lemmaNames).isEmpty || (lemmas.isEmpty && body.refs.isEmpty) then [] else
-      seenLoops ++ lemmaNames ++ loopSimps ++ decoders
+    let available := if original then directLoops else seenLoops ++ lemmaNames
+    let loopSet := if usesError || available.isEmpty || (lemmas.isEmpty && body.refs.isEmpty) then [] else
+      available ++ loopSimps ++ decoders
     let callees := ((seen ++ [name]).map fun c => s!"_root_.{transNs}.{tolean.IR.identName c}")
     theorems := theorems.push <|
       s!"theorem {lname} {binders} :\n" ++
-      s!"    tolean.Go.IR.runIn (tolean.Go.IR.functions ir) ⟨\"\", {Sexp.quote name}⟩ [{args}] =\n" ++
+      s!"    tolean.Go.IR.runIn (tolean.Go.IR.functions {code}) ⟨\"\", {Sexp.quote name}⟩ [{args}] =\n" ++
       s!"      some ({result}) := by\n" ++
-      s!"  {if loopSet.isEmpty then (if legacy then "go_link" else "go_deep_link") else if legacy then "go_loop_link" else "go_deep_loop_link"} [{", ".intercalate ("ir" :: callees ++ encoders ++ loopSet)}]"
+      s!"  {if loopSet.isEmpty then (if legacy then "go_link" else "go_deep_link") else if legacy then "go_loop_link" else "go_deep_loop_link"} [{", ".intercalate (code :: callees ++ encoders ++ loopSet)}]"
     theorems := theorems.push <|
       s!"/-- `{name}` returns what the interpreter returns for the same call, in every order\nof evaluation `late`. -/\n" ++
-      s!"theorem {cname} (late : tolean.Go.Syntax.Expr → Bool) {binders} :\n" ++
-      s!"    tolean.Go.Eval.runIn ((tolean.Go.Eval.program decls).ordered late) {Sexp.quote name} [{args}] =\n" ++
+      s!"theorem {valueName} (late : tolean.Go.Syntax.Expr → Bool) {binders} :\n" ++
+      s!"    tolean.Go.Eval.runIn ((tolean.Go.Eval.program {tree}).ordered late) {Sexp.quote name} [{args}] =\n" ++
       s!"      some ({result}) :=\n" ++
-      s!"  tolean.Go.Proof.translate_sound decls order late {Sexp.quote name} _ _ _\n" ++
-      s!"    (by rw [translated]; exact {lname} {" ".intercalate xs})"
-  if theorems.isEmpty then
-    throw <| "there is no function to certify" ++ String.join (skipped.map fun (n, r) =>
-      s!"\n  {n}: {r}")
+      s!"  tolean.Go.Proof.translate_sound {tree} order late {Sexp.quote name} _ _ _\n" ++
+      s!"    (by rw [{translated}]; exact {lname} {" ".intercalate xs})"
+    if let some d := shape then
+      if original then
+        entries := entries ++ [name]
+      else if name ∈ d.roots then
+        if let some thm := sourceTheorem name cname valueName binders args result xs (params.map (·.2)) ret then
+          entries := entries ++ [name]
+          storeEntries := storeEntries ++ [name]
+          theorems := theorems.push thm
+  if shape.isSome then covered := entries
+  let functions := Translate.funcOrderOf pkg cfg
+  if pointed then
+    for name in functions do
+      unless covered.contains name || (skipped.lookup name).isSome do
+        let reason := match shape with
+          | none => "pointer code has no certificate"
+          | some d =>
+            if d.roots.contains name then "the proved path did not certify this entry"
+            else "no separate source theorem for a method or constructor"
+        skipped := skipped ++ [(name, reason)]
+  if covered.isEmpty then
+    let why := if pointed then ": pointer code has no certificate" else ""
+    throw <| "there is no function to certify" ++ why ++ String.join (skipped.map fun (n, r) =>
+      if pointed then s!"\n  {n}: no theorem: {r}" else s!"\n  {n}: {r}")
   let leftOut := if skipped.isEmpty then [] else
-    ["-- The proved path also translates these functions, which have no theorem here:"] ++
+    [if pointed then "-- These functions have no source theorem here:"
+     else "-- The proved path also translates these functions, which have no theorem here:"] ++
       skipped.map fun (n, r) => s!"-- {n}: {r}"
+  let notices := if pointed && shape.isNone then
+      ["-- Pointer code has no certificate. These theorems cover only independent functions."] ++ leftOut
+    else leftOut
+  let declsText := indent (term source)
+  let table ← match shape with
+    | none => pure ""
+    | some d => match signatures d with
+      | some text => pure text
+      | none => throw "there is no function to certify: unsupported pointer entry signature"
+  let declarations := if shape.isSome then [
+    "/-- The package before the pointer pass. -/",
+    "def source : List tolean.Go.Syntax.Decl :=", declsText, "",
+    "theorem checked : tolean.Go.Run.PointerPass.check source = true := by",
+    "  decide +kernel", "", table, "",
+    "def decls := source", "",
+    "/-- The owner form that the translator reads. -/",
+    "def lowered := tolean.Go.Pointers.lower source"] else [
+    "/-- The declarations of the package, as the parser read them. -/",
+    "def decls : List tolean.Go.Syntax.Decl :=", declsText]
+  let tree := if shape.isSome then "lowered" else "decls"
+  let directProof := if direct.isEmpty then [] else [
+    "def originalIR : List tolean.Go.IR.Decl :=", indent (term (direct.map (·.1))), "",
+    "theorem originalTranslated : (tolean.Go.Pure.translateFuncs decls order).map (·.1) = originalIR := by",
+    "  decide +kernel", ""]
   let text := "\n".intercalate ([
     s!"-- Generated by tolean from {", ".intercalate (files.map (·.1))}. Do not edit.",
-    "import tolean.Go.Certify.Tactic",
+    "import tolean.Go.Certify.Tactic"] ++
+    (if shape.isSome then ["import tolean.Go.Certify.Pointer"] else []) ++ [
     s!"import {leanModule}",
     "",
     s!"namespace {certNs}",
@@ -1323,13 +1527,16 @@ def certify (files : List (String × String)) (cfg : Translate.Config)
     -- A link theorem unfolds the IR of the whole package. Its depth grows
     -- with list and tuple width and with call depth, so every package with
     -- a loop keeps the raised limit until the link proofs are split (#438).
-    (if loopNames.isEmpty then [] else ["set_option maxRecDepth 20000", ""]) ++ leftOut ++ (if leftOut.isEmpty then [] else [""]) ++ [
+    -- So does a large package: elaborating `decls` recurses deeper with each
+    -- declaration and statement. 64 declarations of a few lines can pass the
+    -- default limit, and 40 long ones can pass 20000. The limit bounds only
+    -- the elaborator; the kernel checks the theorems the same way.
+    (match recDepth loopNames.isEmpty (declsText.splitOn "\n").length with
+      | some depth => [s!"set_option maxRecDepth {depth}", ""]
+      | none => []) ++ notices ++ (if notices.isEmpty then [] else [""]) ++ [
     ] ++ (structs.map fun (n, fs) => structEncoder structs transNs n fs ++ "\n") ++
     (structs.filterMap fun (n, fs) => structEq comparable transNs n fs) ++
-    (structs.filterMap fun (n, fs) => structDecoder structs transNs n fs) ++ [
-    "/-- The declarations of the package, as the parser read them. -/",
-    "def decls : List tolean.Go.Syntax.Decl :=",
-    indent (term decls),
+    (structs.filterMap fun (n, fs) => structDecoder structs transNs n fs) ++ declarations ++ [
     "",
     "/-- The order in which the translator reads the functions. -/",
     s!"def order : List String := {term order}",
@@ -1338,11 +1545,11 @@ def certify (files : List (String × String)) (cfg : Translate.Config)
     "def ir : List tolean.Go.IR.Decl :=",
     indent (term ir),
     "",
-    "/-- `Pure.lean` gives `ir` for `decls`: the kernel runs the translator. -/",
-    "theorem translated : (tolean.Go.Pure.translateFuncs decls order).map (·.1) = ir := by",
+    s!"/-- `Pure.lean` gives `ir` for `{tree}`: the kernel runs the translator. -/",
+    s!"theorem translated : (tolean.Go.Pure.translateFuncs {tree} order).map (·.1) = ir := by",
     "  decide +kernel",
-    ""] ++ theorems.toList.intersperse "" ++ ["", s!"end {certNs}", ""])
-  let all := skipped.isEmpty && (Translate.funcOrderOf pkg cfg).all covered.contains
-  return { text, covered, skipped, all }
+    ""] ++ directProof ++ theorems.toList.intersperse "" ++ ["", s!"end {certNs}", ""])
+  let all := skipped.isEmpty && functions.all covered.contains
+  return { text, covered, skipped, all, storeEntries }
 
 end tolean.Go.Certify

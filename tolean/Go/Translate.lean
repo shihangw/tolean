@@ -123,6 +123,8 @@ structure TState where
   ns : String := ""
   /-- The type names that a field of the structure being written hides. -/
   hidden : List String := []
+  /-- The names that the function being written declares. -/
+  locals : List String := []
   cfg : Config
   file : String := ""
   scopes : List (List Local) := [[]]
@@ -509,29 +511,68 @@ partial def resolveType (e : Expr) : TM Ty := do
 /-- The Lean name of the package's type `n`. -/
 def typeText (n : String) : TM String := do
   let s ← get
-  return if s.hidden.contains n then s!"_root_.{s.ns}.{leanName n}" else leanName n
+  -- A local with the name of the type would capture it.
+  return if s.hidden.contains n || s.locals.contains n then s!"_root_.{s.ns}.{leanName n}" else leanName n
+
+/-- Names that the output uses. A local with such a name gets another one. -/
+def outputNames : List String :=
+  ["true", "false", "none", "some", "default", "pure", "decide", "Go", "Int", "Bool", "String",
+    "UInt8", "List", "Vector", "Sum", "Id", "Except", "ExceptT", "StateM", "Unit"]
+
+/-- A field or a method is in the namespace of its struct, and so is each
+method. One with the name of a Lean type or value that the output uses, such
+as `Int`, or of a declaration of the package would capture that name there.
+The output declares it `protected`, so that only `x.Int` and `T.Int` name it. -/
+def captures (pkg : Pkg) (name : String) : Bool :=
+  outputNames.contains name || pkg.types.any (·.name == name) ||
+    pkg.funcs.any (·.name == name) || pkg.values.any (·.name == name)
+
+/-- `protected ` when `f` is a method whose name would capture another. -/
+def methodMark (pkg : Pkg) (f : FuncDef) : String :=
+  match f.recv with
+  | some (_, t) => if captures pkg (f.name.drop (t.length + 1)).toString then "protected " else ""
+  | none => ""
 
 /-- The Lean name `lt` of the type `t`. A type of the package named `Int` cannot
 hide the basic type. -/
 def rootName (t : Ty) (lt : String) : String :=
-  if [Ty.int, .bool, .byte, .string].contains t then "_root_." ++ lt else lt
+  if [Ty.int, .bool, .byte, .string].contains t && !lt.startsWith "_root_." then "_root_." ++ lt
+  else lt
+
+/-- One of `declared` that `code` also uses as a name of the model, such as
+`Go.errorsNew`. In a namespace that ends in `Go`, Lean reads that text as the
+package's own `errorsNew`. -/
+def capturedName (ns : String) (declared : List String) (code : String) : Option String :=
+  if (ns.splitOn ".").getLast? != some "Go" then none else
+  let inName (c : Char) := c.isAlphanum || c == '_' || c == '\'' || c == '.'
+  declared.find? fun n =>
+    let parts := code.splitOn s!"Go.{n}"
+    (parts.zip (parts.drop 1)).any fun (before, rest) =>
+      !before.toList.getLast?.any inName && !rest.toList.head?.any fun c => inName c && c != '.'
+
+/-- `name`, a name that the output takes from Lean, as `full` when a field of
+the structure that is being written or a type of the package has the name
+`head`. It would capture the name. -/
+def outside (head name : String) (full : String := "_root_." ++ name) : TM String := do
+  let s ← get
+  return if s.hidden.contains head || s.pkg.types.any (·.name == head) then full else name
 
 /-- The Lean type for `t`. `State` is the state type of the current function, for
 interface types. -/
 partial def leanType (t : Ty) : TM String := do
   match t with
-  | .int => return "Int"
-  | .bool => return "Bool"
-  | .string => return "String"
-  | .byte => return "UInt8"
-  | .error => return "Go.error"
-  | .context => return "Go.Context"
-  | .slice e => return s!"(List {← leanType e})"
-  | .array n e => return s!"(Vector {← leanType e} {n})"
+  | .int => outside "Int" "Int"
+  | .bool => outside "Bool" "Bool"
+  | .string => outside "String" "String"
+  | .byte => outside "UInt8" "UInt8"
+  | .error => outside "Go" "Go.error" "_root_.tolean.Go.error"
+  | .context => outside "Go" "Go.Context" "_root_.tolean.Go.Context"
+  | .slice e => return s!"({← outside "List" "List"} {← leanType e})"
+  | .array n e => return s!"({← outside "Vector" "Vector"} {← leanType e} {n})"
   | .localMap k v =>
     let part := fun t => do return rootName t (← leanType t)
     return s!"(_root_.List ({← part k} × {← part v}))"
-  | .tuple [] => return "Unit"
+  | .tuple [] => outside "Unit" "Unit"
   | .tuple ts => return "(" ++ " × ".intercalate (← ts.mapM leanType) ++ ")"
   | .named n =>
     match ← lookupType n with
@@ -544,7 +585,7 @@ partial def leanType (t : Ty) : TM String := do
       | [t] => t
       | ts => .tuple ts)
     return s!"({" → ".intercalate ((← ps.mapM leanType) ++ [r])})"
-  | .erased | .nil => return "Unit"
+  | .erased | .nil => outside "Unit" "Unit"
 
 /-- The underlying type of a named type, through aliases and definitions. -/
 partial def underlying (t : Ty) : TM Ty := do
@@ -576,14 +617,14 @@ def methodStruct? (t : Ty) : TM (Option String) := do
 partial def zeroOf (t : Ty) : TM String := do
   match ← underlying t with
   | .int => return "0"
-  | .bool => return "false"
+  | .bool => outside "false" "false" "_root_.Bool.false"
   | .string => return "\"\""
   | .byte => return "0"
-  | .error => return "(none : Go.error)"
+  | .error => return s!"({← outside "none" "none" "_root_.Option.none"} : {← leanType .error})"
   | .slice _ => return "[]"
-  | .array n e => return s!"(Vector.replicate {n} {← zeroOf e})"
+  | .array n e => return s!"({← outside "Vector" "Vector.replicate" "_root_.Vector.replicate"} {n} {← zeroOf e})"
   | .named n => return "({} : " ++ (← typeText n) ++ ")"
-  | _ => return "default"
+  | _ => outside "default" "default" "_root_.Inhabited.default"
 
 /-- The fields of a struct type, by name. -/
 def structFields (n : String) : TM (List (String × Ty)) := do
@@ -729,15 +770,12 @@ def lookupLocal (n : String) : TM (Option Local) := do
     if let some l := scope.find? (·.go == n) then return some l
   return none
 
-/-- Names that the output uses. A local with such a name gets another one. -/
-def outputNames : List String :=
-  ["true", "false", "none", "some", "default", "pure", "decide", "Go", "Int", "Bool", "String",
-    "UInt8", "List", "Vector", "Sum", "Id", "Except", "ExceptT", "StateM", "Unit"]
-
 /-- A Lean name that no local uses. Except for the own name of a Go local, it
-also avoids each name of the package. -/
+also avoids each name of the package. `base` can be a Lean name in quotes, and
+a number goes inside them. -/
 def freshName (base : String) (added := true) : TM String := do
   let s ← get
+  let base := String.ofList (base.toList.filter fun c => c != '«' && c != '»')
   let package := s.pkg.values.map (leanName ·.name) ++ s.pkg.funcs.map (leanName ·.name) ++
     s.pkg.types.map (leanName ·.name)
   let mut name := leanName base
@@ -1029,6 +1067,25 @@ def constFold? (e : Expr) : TM (Option (String × Ty)) := do
   | some (.bool b, _) => return some (toString b, .bool)
   | _ => fail e.span "this constant expression is not supported"
 
+/-- Go converts an untyped constant to the other operand's type ("Operators").
+A named integer constant has type Int in the output. Use its numeral in a
+byte operation so Lean gives it type UInt8 instead. -/
+def byteOperand (e : Expr) (code : String) (ty : Ty) : TM String := do
+  if ty == .int then
+    if let some (v, _) ← constFold? e then return v
+  return code
+
+/-- Go specification, "Integer overflow" and "IncDec statements". UInt8
+already wraps modulo 256. Only Int needs an explicit wrap. -/
+def localArithmetic (s : Span) (ty : Ty) (a op b : String) : TM String := do
+  let sym := (op.take 1).toString
+  match ← underlying ty with
+  | .byte => return s!"{a} {sym} {b}"
+  | .string =>
+    unless op == "+=" do fail s s!"the operator '{op}' is not supported on strings"
+    return s!"{a} ++ {b}"
+  | _ => return s!"Go.wrap64 ({a} {sym} {b})"
+
 mutual
 
 /-- A pure expression, and its type. Calls with effects are refused here;
@@ -1102,7 +1159,9 @@ partial def transExpr (e : Expr) : TM (String × Ty) := do
     let (x, t) ← transExpr arg
     match op with
     | "!" => return (s!"(!{x})", .bool)
-    | "-" => return (s!"(Go.wrap64 (-{x}))", t)
+    | "-" =>
+      if (← underlying t) == .byte then return (s!"(-{x})", t)
+      return (s!"(Go.wrap64 (-{x}))", t)
     | _ => fail s s!"the operator '{op}' is not supported"
   | .binary s op lhs rhs => do
     if let some folded ← constFold? e then return folded
@@ -1128,12 +1187,21 @@ partial def transExpr (e : Expr) : TM (String × Ty) := do
     if op == "==" || op == "!=" then equalityGuard s lhs rhs ta tb
     if op == "!=" && tb == .nil then return (s!"({a}).isSome", .bool)
     if op == "==" && tb == .nil then return (s!"({a}).isNone", .bool)
-    if op == "==" || op == "!=" then return (s!"({a} {op} {b})", .bool)
-    if compareOps.contains op then return (s!"(decide ({a} {op} {b}))", .bool)
+    if compareOps.contains op then
+      let a ← if (← underlying tb) == .byte then byteOperand lhs a ta else pure a
+      let b ← if (← underlying ta) == .byte then byteOperand rhs b tb else pure b
+      if op == "==" || op == "!=" then return (s!"({a} {op} {b})", .bool)
+      return (s!"(decide ({a} {op} {b}))", .bool)
     let t := if ta == .int then ta else tb
     if arithOps.contains op then
       match ← underlying t with
-      | .int => return (s!"(Go.wrap64 ({a} {op} {b}))", t)
+      | .int =>
+        -- This also covers ++ and op= on fields and slice elements. The
+        -- other operand can be a byte even when the literal looks like Int.
+        if (← underlying ta) == .string then fail s "string concatenation needs two strings"
+        if (← underlying ta) == .byte then return (s!"({a} {op} {← byteOperand rhs b tb})", ta)
+        if (← underlying tb) == .byte then return (s!"({← byteOperand lhs a ta} {op} {b})", tb)
+        return (s!"(Go.wrap64 ({a} {op} {b}))", t)
       | .string => if op == "+" then return (s!"({a} ++ {b})", t) else fail s "not supported"
       | _ => fail s s!"the operator '{op}' is not supported on this type"
     fail s s!"the operator '{op}' is not supported"
@@ -1175,7 +1243,7 @@ partial def transComposite (s : Span) (tyExpr : Expr) (elts : List Expr) : TM (S
         | some (_, fty) => parts := parts.push s!"{leanName fname} := {← transExprAs v fty}"
         | none => fail s s!"'{tn}' has no field '{fname}'"
       | other => fail other.span "struct literals must name their fields"
-    return (s!"(\{ {", ".intercalate parts.toList} } : {leanName tn})", ty)
+    return (s!"(\{ {", ".intercalate parts.toList} } : {← typeText tn})", ty)
   | _ => fail s "this composite literal is not supported"
 
 partial def transPureCall (s : Span) (callee : Expr) (args : List Expr) : TM (String × Ty) := do
@@ -1185,12 +1253,14 @@ partial def transPureCall (s : Span) (callee : Expr) (args : List Expr) : TM (St
     | .lit fs .string raw :: inner :: _ =>
       if (← stringValue fs raw).startsWith "%w" then
         let (x, _) ← transExpr inner
-        return (s!"(Go.errorf {x})", .error)
+        return (s!"({← outside "Go" "Go.errorf" "_root_.tolean.Go.errorf"} {x})", .error)
       fail s "only fmt.Errorf with a leading %w is supported"
     | _ => fail s "only fmt.Errorf with a leading %w is supported"
   | some "errors.New", _ =>
     match args with
-    | [.lit ls .string raw] => return (s!"(some (.sentinel {(← stringValue ls raw).quote}))", .error)
+    | [.lit ls .string raw] =>
+      let new ← outside "Go" "Go.errorsNew" "_root_.tolean.Go.errorsNew"
+      return (s!"({new} {(← stringValue ls raw).quote})", .error)
     | _ => fail s "errors.New takes a string literal"
   | _, .ident _ name =>
     if let some l ← lookupLocal name then
@@ -1203,7 +1273,7 @@ partial def transPureCall (s : Span) (callee : Expr) (args : List Expr) : TM (St
       -- A conversion to a named type with the same Lean type.
       let (x, _) ← transExpr args.head!
       let _ := td
-      return (s!"({x} : {leanName name})", .named name)
+      return (s!"({x} : {← typeText name})", .named name)
     if (← get).effectful.contains name then fail s s!"'{name}' has effects; call it in its own statement"
     if ((← get).mutating.lookup name).isSome then
       fail s s!"'{name}' writes to a slice argument; call it in its own statement"
@@ -1492,6 +1562,40 @@ partial def assignedNames (target : Expr → Option String) (called : Expr → L
     (i.toList ++ cs.flatMap fun (.mk _ _ body) => body).flatMap (assignedNames target called)
   | _ => []
 
+mutual
+
+/-- The locals that a `:=` in the statement assigns instead of declares,
+because the same block already declares them (Go specification, "Short
+variable declarations"). -/
+def redeclared : Stmt → List String
+  | .block _ ss => redeclaredIn [] ss
+  | .ifStmt _ _ _ b e => redeclared b ++ optRedeclared e
+  | .forStmt _ _ _ _ b => redeclared b
+  | .range _ _ _ _ _ b => redeclared b
+  | .switchStmt _ _ _ _ cs => clausesRedeclared cs
+  | .typeSwitch _ _ _ _ cs => clausesRedeclared cs
+  | _ => []
+
+def optRedeclared : Option Stmt → List String
+  | none => []
+  | some s => redeclared s
+
+/-- `redeclared` of the statements of one block, which already declares
+`seen`. -/
+def redeclaredIn (seen : List String) : List Stmt → List String
+  | [] => []
+  | s :: ss =>
+    let declares := match s with
+      | .assign .. | .decl .. => (Eval.Stmt.declares s).filter (· != "_")
+      | _ => []
+    declares.filter seen.contains ++ redeclared s ++ redeclaredIn (declares ++ seen) ss
+
+def clausesRedeclared : List CaseClause → List String
+  | [] => []
+  | .mk _ _ body :: cs => redeclaredIn [] body ++ clausesRedeclared cs
+
+end
+
 /-- The parameters of `f` whose type is an interface of the package. -/
 def ifaceParams (pkg : Pkg) (f : FuncDef) : List Bool :=
   f.params.map fun (_, ty) => match ty with
@@ -1666,29 +1770,89 @@ def leanResults : TM (List Ty) := do
   let st ← get
   return st.results ++ st.changed.map (·.ty)
 
+mutual
+
+/-- The statement can run a `break` that ends the statement around it. A `break`
+in a nested loop or `switch` ends that one instead, and one after a statement
+that `exits` never runs. -/
+def breaks : Stmt → Bool
+  | .brk _ => true
+  | .block _ ss => anyBreaks ss
+  | .ifStmt _ _ _ t e => breaks t || optBreaks e
+  | _ => false
+
+def anyBreaks : List Stmt → Bool
+  | [] => false
+  | s :: ss => breaks s || (!exits s && anyBreaks ss)
+
+def optBreaks : Option Stmt → Bool
+  | none => false
+  | some s => breaks s
+
+/-- The statement after this one never runs (Go specification, "Terminating
+statements"). A `break` or a `continue` counts too. -/
 def exits : Stmt → Bool
   | .ret .. | .brk _ | .cont _ => true
-  | .block _ body => blockExits body
-  | .ifStmt _ _ _ yes (some no) => exits yes && exits no
+  | .block _ body => anyExits body
+  | .ifStmt _ _ _ yes no => exits yes && optExits no
   | .switchStmt _ _ _ _ clauses =>
-    clauses.any (fun (.mk _ es _) => es.isNone) &&
-      allExit clauses
+    clauses.any (fun (.mk _ es _) => es.isNone) && clausesExit clauses
   | _ => false
-where
-  allExit : List CaseClause → Bool
-    | [] => true
-    | .mk _ _ body :: rest => blockExits body && allExit rest
-  blockExits : List Stmt → Bool
-    | [] => false
-    | [last] => exits last
-    | _ :: rest => blockExits rest
 
-/-- The last statement always leaves the block. -/
-def endsBlock : List Stmt → Bool
+def anyExits : List Stmt → Bool
   | [] => false
-  | ss => match ss.getLast! with
-    | .ret .. | .brk _ | .cont _ => true
-    | _ => false
+  | s :: ss => exits s || anyExits ss
+
+def optExits : Option Stmt → Bool
+  | none => false
+  | some s => exits s
+
+/-- Each clause leaves the statements around the `switch`. A `break` only leaves
+the `switch`. -/
+def clausesExit : List CaseClause → Bool
+  | [] => true
+  | .mk _ _ body :: rest => anyExits body && !anyBreaks body && clausesExit rest
+
+end
+
+mutual
+
+/-- The statements of a clause without the `break` statements that end its
+`switch`. What follows an `if` that breaks moves into the other branch. Gives the
+place of an `if` or a block that this cannot rewrite. The block of the moved
+statements has the span of the `if`, so that `transBlock` knows it. -/
+def leaveSwitch : List Stmt → Except Span (List Stmt)
+  | [] => pure []
+  | .brk _ :: _ => pure []
+  | s :: rest => do
+    if !breaks s then
+      if exits s then return [s]
+      return s :: (← leaveSwitch rest)
+    -- Each `break` in the last statement only ends its own branch.
+    if rest.isEmpty || exits s then return [← leaveStmt s]
+    let rest ← leaveSwitch rest
+    match s with
+    | .ifStmt sp none c t none =>
+      unless exits t do throw sp
+      return [.ifStmt sp none c (← leaveStmt t) (some (.block sp rest))]
+    | .ifStmt sp none c t (some e) =>
+      if exits t && !breaks e then
+        return [.ifStmt sp none c (← leaveStmt t) (some (.block sp (e :: rest)))]
+      unless exits e && !breaks t do throw sp
+      return [.ifStmt sp none c (.block sp (t :: rest)) (some (← leaveStmt e))]
+    | other => throw other.span
+
+def leaveStmt : Stmt → Except Span Stmt
+  | .block sp ss => return .block sp (← leaveSwitch ss)
+  | .ifStmt sp i c t e => return .ifStmt sp i c (← leaveStmt t) (← leaveOption e)
+  | .brk sp => return .block sp []
+  | s => pure s
+
+def leaveOption : Option Stmt → Except Span (Option Stmt)
+  | none => pure none
+  | some s => return some (← leaveStmt s)
+
+end
 
 def tupleOf : List String → String
   | [] => "()"
@@ -1938,20 +2102,60 @@ def assignValues (depth : Nat) (s : Span) (op : String) (lhs : List Expr)
     | other => fail other.span "only locals can be assigned"
   return lines
 
+/-- The expression inside its parentheses. -/
+def unparen : Expr → Expr
+  | .paren _ e => unparen e
+  | e => e
+
+/-- The statements of a clause of a `switch`. `break` in the output would leave
+the loop around the `switch`, so the statements must not hold one. -/
+def clauseBody (ss : List Stmt) : TM (List Stmt) :=
+  match leaveSwitch ss with
+  | .ok ss => pure ss
+  | .error sp => fail sp "this 'break' in a switch is not supported, because code after it still has to run"
+
+/-- Lean 4.30's legacy do elaborator can infer the wrong result type for
+an early return in a loop match after a local declaration in a branch
+(#619). Use the new elaborator only for the enclosing definition. Look
+at the emitted indentation: a Go block need not start a Lean block.
+Keep bindings in the current branch and all enclosing branches. -/
+private def loopElaborator (depth : Nat) (lines : List String) : String := Id.run do
+  let mut bound := []
+  for line in lines do
+    let stmt := line.trimAsciiStart
+    let col := line.utf8ByteSize - stmt.utf8ByteSize
+    bound := bound.filter (· ≤ col)
+    if col > 2 * depth && stmt.startsWith "let " then bound := col :: bound
+    if stmt.startsWith "match (← " && !bound.isEmpty then
+      return "set_option backward.do.legacy false in\n"
+  return ""
+
 mutual
 
 partial def transStmts (mode : Mode) (depth : Nat) (ss : List Stmt) : TM (List String) := do
   let mut out := []
   for st in ss do
-    out := out ++ (← transStmt mode depth st)
+    let lines ← transStmt mode depth st
+    out := out ++ lines
+    -- Lean refuses code that cannot run, so leave it out. A statement that the
+    -- output erases has no lines.
+    if exits st && !lines.isEmpty then break
   return out
 
-partial def transBlock (mode : Mode) (depth : Nat) (body : Stmt) : TM (List String) := do
-  pushScope
+/-- The branch of an `if` with the span `ifSpan`, or another block. `leaveSwitch`
+moves the code after an `if` into a block with the span of the whole `if`. That
+code stays in the scope around the `if`, so a `:=` in it still assigns to the
+names of that scope. -/
+partial def transBlock (mode : Mode) (depth : Nat) (body : Stmt) (ifSpan : Option Span := none) :
+    TM (List String) := do
+  let moved := (body matches .block ..) && ifSpan == some body.span
+  let before := ((← get).scopes.headD []).length
+  unless moved do pushScope
   let lines ← match body with
     | .block _ ss => transStmts mode depth ss
     | other => transStmt mode depth other
-  popScope
+  if moved then modify fun s => { s with scopes := s.scopes.modifyHead fun ls => ls.drop (ls.length - before) }
+  else popScope
   return if lines.isEmpty then [indent depth "pure ()"] else lines
 
 partial def transReturn (mode : Mode) (depth : Nat) (s : Span) (results : List Expr) :
@@ -2012,8 +2216,7 @@ partial def transStmt (mode : Mode) (depth : Nat) (st : Stmt) : TM (List String)
     match target with
     | .ident _ n =>
       let some l ← lookupLocal n | fail s s!"unknown name '{n}'"
-      let sym := if op == "++" then "+" else "-"
-      return [indent depth s!"{l.lean} := Go.wrap64 ({l.lean} {sym} 1)"]
+      return [indent depth s!"{l.lean} := {← localArithmetic s l.ty l.lean op "1"}"]
     | _ => fail s "only a local can be incremented"
   | .decl s (.mk _ "var" specs) =>
     let mut out := []
@@ -2027,20 +2230,20 @@ partial def transStmt (mode : Mode) (depth : Nat) (st : Stmt) : TM (List String)
           out := out ++ [indent depth s!"{← bindMut n}{l.lean} : {← leanType t} := {← zeroOf t}"]
       | _ => fail s "only 'var x T' is supported here"
     return out
-  | .ifStmt _ init cond body els =>
-    pushScope
+  | .ifStmt s init cond body els =>
+    if init.isSome then pushScope
     let initLines ← match init with
       | some i => transStmt mode depth i
       | none => pure []
     newStatement
     let (c, _) ← transExpr cond
-    let thenLines ← transBlock mode (depth + 1) body
+    let thenLines ← transBlock mode (depth + 1) body s
     let elseLines ← match els with
       | some e => do
-        let ls ← transBlock mode (depth + 1) e
+        let ls ← transBlock mode (depth + 1) e s
         pure ([indent depth "else"] ++ ls)
       | none => pure []
-    popScope
+    if init.isSome then popScope
     return initLines ++ [indent depth s!"if {c} then"] ++ thenLines ++ elseLines
   | .switchStmt s init (some tag) _ clauses =>
     pushScope
@@ -2055,18 +2258,17 @@ partial def transStmt (mode : Mode) (depth : Nat) (st : Stmt) : TM (List String)
     let dflt := clauses.find? fun (.mk _ es _) => es.isNone
     let mut d := depth
     for (.mk _ es body) in cases do
-      for b in body do
-        if b matches .brk _ then fail s "'break' in a switch is not supported"
       newStatement
       let conds ← (es.getD []).mapM fun e => do
         let (c, ct) ← transExpr e
         equalityGuard e.span tag e tagTy ct
+        let c ← if (← underlying tagTy) == .byte then byteOperand e c ct else pure c
         return s!"{tagName} == {c}"
       if conds.length > 1 && (!(← get).panicKinds.isEmpty || (← get).sawCall) then
         fail s "a case with several values cannot index or call a function that can panic"
       lines := lines ++ [indent d s!"if {" || ".intercalate conds} then"]
       pushScope
-      let bodyLines ← transStmts mode (d + 1) body
+      let bodyLines ← transStmts mode (d + 1) (← clauseBody body)
       popScope
       lines := lines ++ (if bodyLines.isEmpty then [indent (d + 1) "pure ()"] else bodyLines)
       lines := lines ++ [indent d "else"]
@@ -2074,7 +2276,7 @@ partial def transStmt (mode : Mode) (depth : Nat) (st : Stmt) : TM (List String)
     match dflt with
     | some (.mk _ _ body) =>
       pushScope
-      let bodyLines ← transStmts mode d body
+      let bodyLines ← transStmts mode d (← clauseBody body)
       popScope
       lines := lines ++ (if bodyLines.isEmpty then [indent d "pure ()"] else bodyLines)
     | none => lines := lines ++ [indent d "pure ()"]
@@ -2176,7 +2378,7 @@ partial def transAssign (depth : Nat) (s : Span) (op : String) (lhs rhs : List E
           maps := (field, t) :: maps
         modify fun st => { st with mapOwners := tn :: st.mapOwners }
         let l ← declare n (.named tn) (mapFields := maps)
-        return [indent depth s!"let mut {l.lean} : {leanName tn} := \{}"]
+        return [indent depth s!"let mut {l.lean} : {← typeText tn} := \{}"]
   | _, [.index _ obj key], [value] =>
     let some m ← mapPlace? obj | do
       let target := Expr.index s obj key
@@ -2242,7 +2444,18 @@ partial def transAssign (depth : Nat) (s : Span) (op : String) (lhs rhs : List E
       return [indent depth s!"let {tupleOf binders.toList} ← {action}"] ++ after.toList
   match op with
   | ":=" | "=" =>
-    let vals ← rhs.mapM transExpr
+    if lhs.length != rhs.length then fail s "the number of values does not match"
+    let vals ← (lhs.zip rhs).mapM fun (l, r) => do
+      -- `nil` has no type of its own, so it takes the type of the local.
+      if let (.ident _ n, .ident _ "nil") := (l, unparen r) then
+        if let some loc ← if op == ":=" then inCurrentScope n else lookupLocal n then
+          if (← transExpr r).2 == .nil then
+            unless (← underlying loc.ty) matches .error | .slice _ do
+              fail r.span s!"only a slice or an error can be set to nil, and '{n}' is neither"
+            let zero ← zeroOf loc.ty
+            let text ← leanType loc.ty
+            return (if zero.startsWith "(" then zero else s!"({zero} : {text})", loc.ty)
+      transExpr r
     -- Go evaluates every value before it assigns the first target.
     if vals.length > 1 && (← lhs.anyM fun
         | .ident _ n => do
@@ -2264,9 +2477,10 @@ partial def transAssign (depth : Nat) (s : Span) (op : String) (lhs rhs : List E
     match lhs, rhs with
     | [.ident _ n], [r] =>
       let some loc ← lookupLocal n | fail s s!"unknown name '{n}'"
-      let (v, _) ← transExpr r
+      let (v, ty) ← transExpr r
       if arithOps.contains sym then
-        return [indent depth s!"{loc.lean} := Go.wrap64 ({loc.lean} {sym} {v})"]
+        let rhs ← if (← underlying loc.ty) == .byte then byteOperand r v ty else pure v
+        return [indent depth s!"{loc.lean} := {← localArithmetic s loc.ty loc.lean op rhs}"]
       fail s s!"the operator '{op}' is not supported"
     | _, _ => fail s s!"'{op}' takes one local"
 
@@ -2274,6 +2488,10 @@ partial def transRange (mode : Mode) (depth : Nat) (s : Span) (op : Option Strin
     (key value : Option Expr) (iterable : Expr) (body : Stmt)
     (counted : Option (String × Ty) := none) : TM (List String) := do
   if op == some "=" then fail s "range with '=' is not supported"
+  if op == some ":=" && counted.isNone && (key.toList ++ value.toList).all (fun
+      | .ident _ "_" => true
+      | _ => false) then
+    fail s "this range with ':=' declares no variable"
   let called := slicesInCall (← get).mutating
   let (xs, elemTy) ← match counted with
     | some items => pure items
@@ -2287,6 +2505,11 @@ partial def transRange (mode : Mode) (depth : Nat) (s : Span) (op : Option Strin
       pure (xs, e)
   let st ← get
   let loopName := s!"{st.fnName}.loop{st.loopCount + 1}"
+  -- A local with the first part of the name would capture the first call, as in
+  -- `func sum(sum []int)`, where `sum.loop1` is then a field of the list. Lean
+  -- reads the short name as the function itself in the recursive calls.
+  let captured := st.locals.contains ((st.current.splitOn ".").headD "")
+  let loopRef := if captured then s!"_root_.{st.ns}.{loopName}" else loopName
   modify fun st => { st with loopCount := st.loopCount + 1 }
   -- The visible locals the body mentions, and those it assigns.
   let mentioned := stmtIdents body
@@ -2337,27 +2560,29 @@ partial def transRange (mode : Mode) (depth : Nat) (s : Span) (op : Option Strin
   pushScope
   let bodyLines ← transStmts loopMode 2 bodyStmts
   popScope
-  let tail := if endsBlock bodyStmts then []
+  let tail := if anyExits bodyStmts then []
     else [indent 2 s!"{loopCall} {" ".intercalate (fixedNames ++ [next] ++ written.toList.map (·.lean))}"]
   let shown := (fixed.toList ++ written.toList).map (·.ty) ++ elemTy :: (← leanResults)
   let sigmaBinder := String.join ((st.typeParams.filter fun p => (shown.flatMap Ty.params).contains p || mentioned.contains p).map fun p =>
       s!"\{{leanName p} : Type} ") ++
     if st.inEffectful then s!"\{{st.stateVar} : Type} " else ""
   let fixedParams ← fixed.toList.mapM fun l => do return s!"({l.lean} : {← leanType l.ty})"
+  let unitTy ← leanType (.tuple [])
   let header := s!"def {loopName} {sigmaBinder}{" ".intercalate fixedParams} :\n    Int → List {← leanType elemTy} → " ++
     String.join (← written.toList.mapM fun l => do return s!"{← leanType l.ty} → ") ++
-    s!"{monad} (Sum {if written.isEmpty then "Unit" else writtenTy} {resTy})"
+    s!"{monad} (Sum {if written.isEmpty then unitTy else writtenTy} {resTy})"
   let ws := written.toList.map (·.lean)
   let nilCase := if ws.isEmpty then indent 1 s!"| _, [] => pure (.inl ())" else
     indent 1 s!"| _, [], {", ".intercalate ws} => pure (.inl {tupleOf ws})"
   let consHead := indent 1 s!"| {idx}, {elem} :: {restName}{String.join (ws.map (", " ++ ·))} => do"
   let rebinds := ws.map fun w => indent 2 s!"let mut {w} := {w}"
-  let defText := "\n".intercalate ([header, nilCase, consHead] ++ rebinds ++ bodyLines ++ tail)
+  let defText := loopElaborator 2 bodyLines ++ "\n".intercalate ([header, nilCase, consHead] ++ rebinds ++ bodyLines ++ tail)
   modify fun st => { st with aux := st.aux.push defText, scopes := savedScopes, used := savedUsed ++ st.used }
   -- The call, and the locals it changed.
   let resultName ← freshName "loop"
   let args := " ".intercalate (fixedNames ++ ["0", xs] ++ ws)
-  let mut lines := [indent depth s!"match (← {loopCall} {args}) with",
+  let typeArgs := loopCall.drop loopName.length
+  let mut lines := [indent depth s!"match (← {loopRef}{typeArgs} {args}) with",
     indent depth s!"| .inr {resultName} => " ++ (match mode with
       | .top => s!"return {resultName}"
       | .loop .. => s!"return .inr {resultName}")]
@@ -2397,6 +2622,8 @@ def transType (td : TypeDef) : TM String := do
     let mut basic := true
     let mut names := []
     for (fname, ty) in structFieldNames fields do
+      if tolean.IR.structureNames.contains fname then
+        fail ty.span s!"a field cannot have the name '{fname}', which Lean declares for every structure; choose another name"
       let t ← match ty with
         | .mapType pos k v => do
           unless (← get).mapOwners.contains td.name do fail pos "this type is not supported"
@@ -2410,7 +2637,12 @@ def transType (td : TypeDef) : TM String := do
       -- A named type over a basic type, such as `type N int`, is an
       -- `abbrev` of it, so it counts as its underlying type.
       unless ← comparableField Eval.structDepth t do basic := false
-      lines := lines ++ [s!"  {leanName fname} : {lt} := {← zeroOf t}"]
+      -- A method is in the namespace of its struct, where the field would
+      -- capture the name (`captures`).
+      let pkg := (← get).pkg
+      let method := pkg.funcs.any fun f => f.recv.any (·.2 == td.name)
+      let mark := if method && captures pkg fname then "protected " else ""
+      lines := lines ++ [s!"  {mark}{leanName fname} : {lt} := {← zeroOf t}"]
     modify fun s => { s with hidden := [] }
     return "\n".intercalate lines ++
       (if basic then "\nderiving Inhabited, DecidableEq" else "\nderiving Inhabited")
@@ -2419,10 +2651,17 @@ def transType (td : TypeDef) : TM String := do
     let stateVar := (← get).stateVar
     let mut lines := [s!"structure {leanName td.name} ({stateVar} : Type) where"]
     for (_, m) in used do
+      if tolean.IR.structureNames.contains m then
+        fail td.type.span s!"an interface method cannot have the name '{m}', which Lean declares for every structure; choose another name"
       let some (params, results) ← ifaceMethod td.name m | fail td.type.span s!"no method {m}"
+      -- A method is a field here, which hides a type with its name in its own
+      -- line and in the lines after it.
+      modify fun s => { s with hidden := m :: s.hidden }
       let ps ← params.mapM leanType
       let r ← leanType (resultTy results)
-      lines := lines ++ [s!"  {leanName m} : {String.join (ps.map (· ++ " → "))}StateM {stateVar} {r}"]
+      let stateM ← outside "StateM" "StateM"
+      lines := lines ++ [s!"  {leanName m} : {String.join (ps.map (· ++ " → "))}{stateM} {stateVar} {r}"]
+    modify fun s => { s with hidden := [] }
     return "\n".intercalate lines
   | other =>
     let t ← resolveType other
@@ -2467,18 +2706,27 @@ def transValue (v : ValueDef) (known : Option (Option Expr × Eval.Val) := none)
     | none => pure t
   return s!"def {leanName v.name} : {← leanType t} := {x}"
 
+/-- The names that a function declares: its receiver, parameters and locals. -/
+def FuncDef.declares (f : FuncDef) : List String :=
+  (f.recv.map (·.1)).toList ++ f.params.map (·.1) ++ Eval.Stmt.declares f.body
+
 def transFunc (f : FuncDef) : TM String := do
   let isEff := (← get).effectful.contains f.name
   let update := (← get).updating.contains f.name
   let s ← get
   let positions := (s.mutating.lookup f.name).getD []
-  let assigned := assignedNames targetRoot (slicesInCall (← get).mutating) f.body ++ (if update then (f.recv.map (·.1)).toList else [])
+  let assigned := assignedNames targetRoot (slicesInCall (← get).mutating) f.body ++
+    (if update then (f.recv.map (·.1)).toList else []) ++
+    -- The parameters are in the block of the body.
+    redeclaredIn ((f.recv.map (·.1)).toList ++ f.params.map (·.1)) (match f.body with
+      | .block _ ss => ss
+      | other => [other])
   let updated := assignedNames targetRoot (updatedByCall (← get).pkg (← get).updating) f.body
   modify fun s => { s with file := f.file, scopes := [[]], used := f.typeParams.map leanName ++ s.pkg.values.map (leanName ·.name), changed := [] }
   modify fun s => { s with
     fnName := leanName f.name, loopCount := 0, current := f.name,
     shared := Uses.shared (keepsNoneIn (s.keepsNone.filter fun n => !f.params.any (·.1 == n))) f.body,
-    typeParams := f.typeParams }
+    typeParams := f.typeParams, locals := f.declares }
   unless positions.isEmpty do
     if (← get).cfg.roots.contains f.name then
       fail f.span "a root cannot write to its slice argument, because the result would not show the write"
@@ -2494,7 +2742,7 @@ def transFunc (f : FuncDef) : TM String := do
     if update then
       if isEff || r == "_" then fail f.span "unsupported pointer receiver update"
       modify fun st => { st with changed := [l] }
-    params := params.push s!"({l.lean} : {leanName t})"
+    params := params.push s!"({l.lean} : {← typeText t})"
   for p in f.typeParams do
     if (s.pkg.types.map (·.name) ++ s.pkg.values.map (·.name) ++ s.pkg.funcs.map (·.name)).contains p then
       fail f.span s!"the type parameter '{p}' hides a name of the package"
@@ -2537,8 +2785,8 @@ def transFunc (f : FuncDef) : TM String := do
     | some (_, t) => s!"{leanName t}.{leanName (f.name.drop (t.length + 1)).toString}"
     | none => leanName f.name
   let aux := (← get).aux
-  modify fun s => { s with aux := #[] }
-  let defText := s!"def {name} {sigma}{" ".intercalate params.toList} : {monad} := {open_}\n" ++
+  modify fun s => { s with aux := #[], locals := [] }
+  let defText := loopElaborator 1 lines ++ s!"{methodMark (← get).pkg f}def {name} {sigma}{" ".intercalate params.toList} : {monad} := {open_}\n" ++
     "\n".intercalate (rebinds ++ lines)
   return "\n\n".intercalate (aux.toList ++ [defText])
 
@@ -2697,6 +2945,13 @@ def translatePkg (pkg : Pkg) (cfg : Config) (ns : String) (sources : List String
   let types := pkg.types.filter fun t => reached.contains t.name && !cfg.eraseTypes.contains t.name
   let values := pkg.values.filter fun v => reached.contains v.name
   let funcs := pkg.funcs.filter fun f => reached.contains f.name
+  -- A method `T.M` is the definition `T.M`, so on a struct type its name has the
+  -- same limit as the name of a field.
+  for f in funcs do
+    let some (_, t) := f.recv | continue
+    let m := f.name.drop (t.length + 1) |>.toString
+    if tolean.IR.structureNames.contains m && types.any (fun td => td.name == t && td.type matches .structType ..) then
+      throw s!"{f.file}:{f.span.start.line}:{f.span.start.col}: a method of a struct type cannot have the name '{m}', which Lean declares for every structure; choose another name"
   let effectful := findEffectful pkg reached
   let typeOrder := topoOrder (types.map (·.name)) (declDeps pkg)
   let funcOrder := funcOrderOf pkg cfg
@@ -2811,7 +3066,12 @@ def translatePkg (pkg : Pkg) (cfg : Config) (ns : String) (sources : List String
       let some n := next | continue
       let some f := funcs.find? (·.name == n) | continue
       match pure.find? (·.2.name == n) with
-      | some (d, _) => texts := texts.push (tolean.IR.Decl.print names d)
+      | some (d, _) =>
+        -- A local with the name of a type of the package would capture the
+        -- type, and the functions in the type's namespace.
+        let captured := f.declares.any fun x => pkg.types.any (·.name == x)
+        texts := texts.push (methodMark pkg f ++ tolean.IR.Decl.print
+          (if captured then { names with namespacePrefix := s!"_root_.{ns}." } else names) d)
       | none =>
         let text ← tryCatch (transFunc f) fun e => do
           -- The string translation may refuse the same function for a reason that
@@ -2831,8 +3091,11 @@ def translatePkg (pkg : Pkg) (cfg : Config) (ns : String) (sources : List String
     let header := s!"-- Generated by tolean from {", ".intercalate sources}. Do not edit.\n" ++
       "import tolean.Go.Spec.Basic\n\nset_option linter.unusedVariables false\n\n" ++
       s!"namespace {ns}\n\nopen tolean\n\n"
-    return header ++ "\n\n".intercalate (typeTexts.toList ++ texts.toList) ++
-      s!"\n\nend {ns}\n"
+    let code := "\n\n".intercalate (typeTexts.toList ++ texts.toList)
+    if let some n := capturedName ns (pkg.funcs.map (·.name) ++ pkg.values.map (·.name) ++
+        pkg.types.map (·.name)) code then
+      throw s!"'{n}' of this package would take the place of 'Go.{n}' of tolean in the namespace '{ns}'; use another namespace"
+    return header ++ code ++ s!"\n\nend {ns}\n"
   let stateVar := ("State" :: (List.range 1000).map (s!"State{· + 1}")).find? (!idents.contains ·)
   let init : TState := {
     pkg, ns, cfg, effectful, panicking

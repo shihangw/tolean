@@ -122,3 +122,28 @@ private def pkgMessage (src : String) (roots : List String) : Option String :=
 -- A writer that the proved path refuses.
 #guard (pkgMessage "var n int\nfunc G(x int) { n = n + x; if G2() > 0 { n = 0 } }\nfunc G2() int { n = 1; return 1 }\nfunc F(x int) int { return x + n }" ["F", "G"]).any
   (·.startsWith "k.go:5:1: 'F' uses a package-level variable that 'G' assigns, and every function that assigns one must be on the proved path, but the proved path refuses it: ")
+
+/-! A field may not have a name that Lean declares for every structure. -/
+
+#guard pkgMessage "type S struct{ mk int }\nfunc F(x int) int { return S{mk: x}.mk }" ["F"] ==
+  some "k.go:2:19: a field cannot have the name 'mk', which Lean declares for every structure; choose another name"
+
+/-! Nor may a method of a struct type, or an interface method: the output writes
+`T.M`, and a field of a structure for each interface method. A method of any
+other type may. -/
+
+private def methodRefusal (line col : Nat) (name : String) : String :=
+  s!"k.go:{line}:{col}: a method of a struct type cannot have the name '{name}', which Lean declares for every structure; choose another name"
+
+-- A value receiver.
+#guard pkgMessage "type S struct{ x int }\nfunc (s S) mk() int { return s.x }\nfunc F(x int) int { return S{x}.mk() }" ["F"] ==
+  some (methodRefusal 3 1 "mk")
+-- A pointer receiver that the proved path writes in the owner form, and one
+-- that only the string translation reads.
+#guard pkgMessage "type S struct{ x int }\nfunc (s *S) casesOn() int { s.x++; return s.x }\nfunc F(x int) int { s := &S{x: x}; return s.casesOn() }" ["F"] ==
+  some (methodRefusal 3 1 "casesOn")
+#guard pkgMessage "type S struct{ x int }\nfunc (s *S) rec() int { return s.x }\nfunc F(x int) int { s := &S{x: x}; p := s; return p.rec() }" ["F"] ==
+  some (methodRefusal 3 1 "rec")
+#guard (pkgMessage "type N int\nfunc (n N) mk() int { return int(n) }" ["N.mk"]).isNone
+#guard pkgMessage "type I interface{ mk() int }\nfunc F(i I) int { return i.mk() }" ["F"] ==
+  some "k.go:2:8: an interface method cannot have the name 'mk', which Lean declares for every structure; choose another name"

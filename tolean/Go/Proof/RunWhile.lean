@@ -98,7 +98,7 @@ theorem kind_value (p : Program) {k : Kind} (hk : k.scalar ∨ k.flat ∧ ∃ t,
     | byte => exact ⟨.num "uint8" false 8, "uint8", rfl⟩
     | err | nil => exact ⟨.error, rfl⟩
     | strct => exact hk.elim (fun h => by cases h) (·.2)
-    | slice | owned | held => exact absurd hk (by simp [Kind.scalar, Kind.flat])
+    | slice | owned | held | point => exact absurd hk (by simp [Kind.scalar, Kind.flat])
   obtain ⟨t, ht⟩ := h
   obtain ⟨w, _, hv⟩ := zero_has (O := fun _ => False) (m := []) ht
   exact ⟨_, w, t, hv.flat (flat_ofVar hk), ht⟩
@@ -108,7 +108,7 @@ theorem no_continue {q : Eval.Program} {f : Nat} {Γ Γ' : Ctx} {c c' : Code}
       evalCode q f E (c.on v) ≠ some (.cont E') := by
   induction h with
   | nil => intro _ _ E E' h; simp only [Code.on] at h; rw [evalCode, Eval.exec] at h; cases h
-  | @defineCall _ _ sp s ls e names ts ks ss ss' h1 h0 hk _ _ _ hh hW _ ih =>
+  | @defineCall _ _ sp s ls e names ts V ks ss ss' h1 h0 hk _ _ _ hh hW _ ih =>
     intro hc _ E E' h
     have hcont : ∀ (xs ts : List String), Eval.stmtsContinue (backs s xs ts ++ ss) = Eval.stmtsContinue ss := by
       intro xs
@@ -123,19 +123,52 @@ theorem no_continue {q : Eval.Program} {f : Nat} {Γ Γ' : Ctx} {c c' : Code}
     simp only [Code.on, evalCode] at h ih
     rw [← List.cons_append, exec_append] at h
     rcases hx : Eval.exec q f E (.assign sp ":=" (ls ++ ts.map (.ident s)) [e] ::
-      backs s (S.state.map (·.1)) ts) with _ | o <;> rw [hx] at h
+      backs s V ts) with _ | o <;> rw [hx] at h
     · cases h
     · rcases define_ends q f sp s e (lhsNames_append h1 (lhsNames_idents s ts))
         (two_names h0 hW hh.1) _ ts hx with ⟨_, rfl⟩ | ⟨_, rfl⟩
       · exact ih (v := .int 0) hc.2 h
       · cases h
-  | @retCall _ sp s e rs ts ks ss ss' h0 _ _ _ hh hW _ =>
+  | @fieldCall _ _ sp s sl sx x g T r e fs k k' ts V ss ss' _ _ _ _ _ _ _ hh hW _ ih =>
+    intro hc _ E E' h
+    have hcont : ∀ (xs ts : List String), Eval.stmtsContinue (backs s xs ts ++
+        .assign sp "=" [.selector sl (.ident sx x) g] [.ident s r] :: ss) = Eval.stmtsContinue ss := by
+      intro xs
+      induction xs with
+      | nil => intro ts; simp [backs, Eval.stmtsContinue, Eval.stmtContinues]
+      | cons x xs ih =>
+        intro ts
+        cases ts with
+        | nil => simp [backs, Eval.stmtsContinue, Eval.stmtContinues]
+        | cons t ts => simp [backs, Eval.stmtsContinue, Eval.stmtContinues, ih]
+    simp only [Code.continues, Eval.stmtsContinue, Bool.or_eq_false_iff, hcont] at hc ih
+    simp only [Code.on, evalCode] at h ih
+    rw [← append_one, ← List.cons_append, exec_append] at h
+    rcases hx : Eval.exec q f E (.assign sp ":=" ([r].map (.ident s) ++ ts.map (.ident s)) [e] ::
+      (backs s V ts ++ [.assign sp "=" [.selector sl (.ident sx x) g] [.ident s r]])) with _ | o <;> rw [hx] at h
+    · cases h
+    · rcases field_ends q f sp s sl sx (two_names (names := [r]) (by simp) hW hh.1) hx with ⟨_, rfl⟩ | ⟨_, rfl⟩
+      · exact ih (v := .int 0) hc.2 h
+      · cases h
+  | @retCall _ sp s e rs ts V W ks ss ss' h0 _ _ _ hh hW _ _ _ =>
     intro _ _ E E' h
     simp only [Code.on, evalCode] at h
     rcases retCall_ends q f sp s e (lhsNames_append (lhsNames_idents s rs) (lhsNames_idents s ts))
-      (two_names h0 hW hh.1) _ ts (by
-        have := two_names h0 hW (ts := S.state.map (·.1)) (by simp)
-        simpa using this) ss h with ⟨_, h⟩ | ⟨_, h⟩ <;> cases h
+      (two_names h0 hW hh.1) _ ts (by simp [h0]) ss h with ⟨_, h⟩ | ⟨_, h⟩ <;> cases h
+  | @boundedAppend _ _ _ st _ sp sx sc sf sy x es _ _ _ _ _ _ _ _ _ _ _ _ _ ih₁ ih₂ =>
+    intro hc _ E E' h
+    simp only [Code.continues, Eval.stmtsContinue, Bool.or_eq_false_iff] at hc ih₁ ih₂
+    simp only [Code.on, evalCode] at h ih₁ ih₂
+    rw [Eval.exec] at h
+    rcases hx : Eval.execStmt q f E st with _ | ⟨E₁ | _ | _ | _ | _⟩ <;> simp [hx] at h
+    · rw [Eval.exec] at h
+      rcases hy : Eval.execStmt q f E₁ (.assign sp "=" [.ident sx x]
+        [.call sc (.ident sf "append") (.ident sy x :: es) false]) with _ | ⟨_ | _ | _ | _ | _⟩ <;> simp [hy] at h
+      · exact ih₂ (v := .int 0) hc.2.2 h
+      · rw [Eval.execStmt] at hy
+        obtain ⟨_, h⟩ := withValue_cont hy
+        cases hb : E₁.lookup x <;> simp [hb] at h
+    · exact ih₁ (v := .int 0) hc.1 hx
   | @cons _ _ _ st _ ss _ _ _ ih₁ ih₂ =>
     intro hc _ E E' h
     simp only [Code.continues, Eval.stmtsContinue, Bool.or_eq_false_iff] at hc ih₁ ih₂
@@ -168,7 +201,7 @@ theorem no_continue {q : Eval.Program} {f : Nat} {Γ Γ' : Ctx} {c c' : Code}
         rw [Eval.execStmt] at h'
         unfold Eval.withValues at h'
         split at h' <;> cases h'
-    | call | method =>
+    | call | method | reader =>
       rw [Eval.execStmt] at h'
       obtain ⟨_, h'⟩ := withValue_cont h'
       cases h'
@@ -176,7 +209,7 @@ theorem no_continue {q : Eval.Program} {f : Nat} {Γ Γ' : Ctx} {c c' : Code}
     intro _ _ E E' h
     rcases simple_ends (p := p) (q := q) (S := S) (κ := κ) rfl
       (.some (.assignCall h1 h2 h3 h4 h5 h6 h7)) f E h with ⟨_, h⟩ | ⟨_, h⟩ <;> cases h
-  | @exprCall _ sp s _ _ h =>
+  | @exprCall _ sp s _ _ _ h =>
     intro _ _ E E' h'
     rcases simple_ends (p := p) (q := q) (S := S) (κ := κ) rfl
       (.some (.exprCall (sp := sp) (s := s) h)) f E h' with ⟨_, h⟩ | ⟨_, h⟩ <;> cases h
@@ -194,6 +227,17 @@ theorem no_continue {q : Eval.Program} {f : Nat} {Γ Γ' : Ctx} {c c' : Code}
     rw [evalCode] at h
     rcases ret_cases q f sp (es := es ++ (S.start.returned.map (·.1)).map (.ident s))
       (by simp [hr]) h with ⟨_, h⟩ | ⟨_, h⟩ <;> cases h
+  | @retLent _ sp s es _ r =>
+    intro _ _ E E' h
+    simp only [Code.on] at h
+    rw [evalCode] at h
+    rcases ret_cases q f sp (es := es ++ [.ident s r]) (by simp) h with ⟨_, h⟩ | ⟨_, h⟩ <;> cases h
+  | retPoint | retNew =>
+    intro _ _ E E' h
+    simp only [Code.on] at h
+    rw [evalCode, Eval.execStmt] at h
+    obtain ⟨_, h⟩ := withValue_cont h
+    cases h
   | brk => intro _ _ E E' h; simp only [Code.on] at h; rw [evalCode, Eval.execStmt] at h; cases h
   | cont => intro hc; cases hc
   | define =>
@@ -205,6 +249,21 @@ theorem no_continue {q : Eval.Program} {f : Nat} {Γ Γ' : Ctx} {c c' : Code}
   | assignField h1 h2 h3 h4 h5 h6 =>
     intro _ _ E E' h
     rcases simple_ends (p := p) (q := q) (S := S) (κ := κ) rfl (.some (.assignField h1 h2 h3 h4 h5 h6)) f E h with ⟨_, h⟩ | ⟨_, h⟩ <;> cases h
+  | assignPoint h1 h2 h3 h4 h5 h6 =>
+    intro _ _ E E' h
+    rcases simple_ends (p := p) (q := q) (S := S) (κ := κ) rfl (.some (.assignPoint h1 h2 h3 h4 h5 h6)) f E h with ⟨_, h⟩ | ⟨_, h⟩ <;> cases h
+  | @compoundPoint _ _ sp _ _ _ _ _ _ _ _ _ _ _ _ h1 h2 h3 h4 h5 h6 h7 =>
+    intro _ _ E E' h
+    rcases simple_ends (p := p) (q := q) (S := S) (κ := κ) rfl
+      (.some (.compoundPoint (sp := sp) h1 h2 h3 h4 h5 h6 h7)) f E h with ⟨_, h⟩ | ⟨_, h⟩ <;> cases h
+  | @incDecPoint _ _ sp _ _ _ _ _ _ _ _ _ _ h1 h2 h3 h4 h5 h6 =>
+    intro _ _ E E' h
+    rcases simple_ends (p := p) (q := q) (S := S) (κ := κ) rfl
+      (.some (.incDecPoint (sp := sp) h1 h2 h3 h4 h5 h6)) f E h with ⟨_, h⟩ | ⟨_, h⟩ <;> cases h
+  | @definePoint _ sp _ _ _ _ _ _ h1 h2 h3 h4 =>
+    intro _ _ E E' h
+    rcases simple_ends (p := p) (q := q) (S := S) (κ := κ) rfl
+      (.some (.definePoint (sp := sp) h1 h2 h3 h4)) f E h with ⟨_, h⟩ | ⟨_, h⟩ <;> cases h
   | defineNew =>
     intro _ _ E E' h
     rcases simple_ends (p := p) (q := q) (S := S) (κ := κ) rfl (.some (.defineNew ‹_› ‹_› ‹_› ‹_› ‹_›)) f E h with ⟨_, h⟩ | ⟨_, h⟩ <;> cases h

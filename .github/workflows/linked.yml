@@ -1,0 +1,39 @@
+# After a merge into main, this starts the workflow linked.yml in the private
+# repository shihangw/tolean-internal. That one merges the pull requests there
+# that are linked to the one that merged here. merge-linked.yml says how to link
+# a pull request.
+#
+# It runs on the push to main, because the token is in an environment that only
+# main can use.
+name: linked
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  start:
+    name: merge the linked pull requests
+    if: github.repository == 'shihangw/tolean'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: private-corpus
+    steps:
+      - name: Start the merge
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          # It can start workflows in shihangw/tolean-internal, and nothing else.
+          START_TOKEN: ${{ secrets.TOLEAN_INTERNAL_ACTION_TOKEN }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/pulls" --jq '.[]
+            | select(.merged_at != null and .base.ref == "main") | .number' > pulls
+          if [ ! -s pulls ]; then echo "::notice::No pull request merged as $GITHUB_SHA"; fi
+          while read -r pull; do
+            GH_TOKEN=$START_TOKEN gh workflow run linked.yml --repo shihangw/tolean-internal --ref main \
+              -f merged="$GITHUB_REPOSITORY#$pull"
+          done < pulls

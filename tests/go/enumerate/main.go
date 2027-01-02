@@ -2,7 +2,8 @@
 // admit but whose proofs Lean rejects (#425). It writes one small package
 // for each combination of index depth, leaf type, use of the leaf, source,
 // local alias, helper call, loop and writes, plus mixed reads in one loop
-// (mixed), branches without a loop (branches), structs that hold structs
+// (mixed), branches without a loop (branches), appends to local literals
+// (appended), error values (errorValues), structs that hold structs
 // (structNests) and a few fixed shapes,
 // certifies it, and compiles every certificate that covers a function. It
 // exits non-zero on an unexpected rejection.
@@ -671,6 +672,208 @@ func scaling() []kase {
 	return out
 }
 
+// appended varies where a literal and its append run. A branch or loop can
+// enclose both statements, but cannot separate them. Read each result at
+// one or more positions to exercise the cost of the link proof.
+func appended() []kase {
+	var out []kase
+	for _, block := range []string{"Straight", "Branch", "Loop", "Arms", "LoopArms", "Conditional", "Gap"} {
+		for _, shape := range [][2]int{{1, 1}, {1, 4}, {2, 2}, {4, 1}, {5, 1}} {
+			lists, reads := shape[0], shape[1]
+			var b strings.Builder
+			b.WriteString("package p\nfunc F(i, v int) int {\ns := 0\n")
+			switch block {
+			case "Branch":
+				b.WriteString("if v > 0 {\n")
+			case "Loop", "LoopArms":
+				b.WriteString("for j := 0; j < 2; j++ {\n")
+			}
+			read := func(n int) {
+				if block == "LoopArms" {
+					fmt.Fprintf(&b, "if v > %d {\n", n)
+					defer b.WriteString("}\n")
+				}
+				for r := 0; r < reads; r++ {
+					fmt.Fprintf(&b, "s += a%d[i + %d]\n", n, r)
+				}
+			}
+			for n := 0; n < lists; n++ {
+				if block == "Arms" {
+					fmt.Fprintf(&b, "if v > %d {\n", n)
+				}
+				fmt.Fprintf(&b, "a%d := []int{v, %d}\n", n, n)
+				switch block {
+				case "Conditional":
+					fmt.Fprintf(&b, "if v > %d {\n", n)
+				case "Gap":
+					b.WriteString("s += v\n")
+				}
+				fmt.Fprintf(&b, "a%d = append(a%d, v + %d)\n", n, n, n)
+				if block == "Conditional" {
+					b.WriteString("}\n")
+				}
+				if block == "Arms" {
+					read(n)
+					b.WriteString("}\n")
+				}
+			}
+			for n := 0; block != "Arms" && n < lists; n++ {
+				read(n)
+			}
+			if block == "Branch" || block == "Loop" || block == "LoopArms" {
+				b.WriteString("}\n")
+			}
+			b.WriteString("return s\n}\n")
+			name := fmt.Sprintf("Append%sL%dR%d", block, lists, reads)
+			out = append(out, kase{name, b.String(), []string{"F"}})
+		}
+	}
+	return out
+}
+
+// reads puts one to eight conditional reads in a row, with no loop (#625):
+// of a parameter, of a local literal after a store that the next one replaces,
+// and of a field of a slice of structs.
+func reads() []kase {
+	var out []kase
+	for _, src := range []string{"Param", "Lit", "Pt"} {
+		for count := 1; count <= 8; count++ {
+			var b strings.Builder
+			b.WriteString("package p\n")
+			params, read := "a []int, j, v int", "a[j]"
+			switch src {
+			case "Lit":
+				params = "j, v int"
+			case "Pt":
+				b.WriteString("type Point struct{ X, Y int }\n")
+				params, read = "a []Point, j, v int", "a[j].X"
+			}
+			fmt.Fprintf(&b, "func F(%s) int {\n", params)
+			if src == "Lit" {
+				b.WriteString("a := []int{v, 0, v + 1}\n")
+				// The first value is dead in the output, which made the
+				// proof of five reads too dear.
+				b.WriteString("s := 1\ns = 0\n")
+			} else {
+				b.WriteString("s := 0\n")
+			}
+			for n := 0; n < count; n++ {
+				fmt.Fprintf(&b, "if v > %d {\ns += %s\n}\n", n, read)
+			}
+			b.WriteString("return s\n}\n")
+			out = append(out, kase{fmt.Sprintf("Reads%sB%d", src, count), b.String(), []string{"F"}})
+		}
+	}
+	return out
+}
+
+// branchReads puts a branch that reads by index before or after a loop or a
+// second branch that does (#625).
+func branchReads() []kase {
+	const branch = "if j > 0 {\ns = xs[j]\n} else {\ns = xs[0]\n}\n"
+	const loop = "for k := 0; k < 2; k++ {\nif xs[k] > 0 {\ns = s + 1\n}\n}\n"
+	shapes := []struct{ name, body string }{
+		{"Loop", branch + loop},
+		{"TwiceLoop", branch + branch + loop},
+		{"AfterLoop", loop + branch},
+		{"NoElseLoop", "if j > 0 {\ns = xs[j]\n}\n" + loop},
+		{"Range", branch + "for _, x := range xs {\nif x > 0 {\ns = s + xs[j]\n}\n}\n"},
+		{"Read", branch + "if xs[1] > 0 {\ns = s + xs[j]\n}\n"},
+		{"LoopElse", branch + "for k := 0; k < 2; k++ {\nif xs[k] > 0 {\ns = s + xs[j]\n} else {\ns = s - xs[k]\n}\n}\n"},
+	}
+	var out []kase
+	for _, shape := range shapes {
+		src := "package p\nfunc F(xs []int, j int) int {\ns := 0\n" + shape.body + "return s\n}\n"
+		out = append(out, kase{"BranchRead" + shape.name, src, []string{"F"}})
+	}
+	return out
+}
+
+// Vary how an error is made and returned, then test nil on either side
+// of each comparison. The second group reads the result of a helper.
+func errorValues() []kase {
+	var out []kase
+	add := func(name, src string) { out = append(out, kase{"Error" + name, "package p\n" + src, []string{"F"}}) }
+	for _, source := range []struct{ name, imports, value string }{
+		{"Param", "", "e"}, {"New", `import "errors"`, `errors.New(s)`}, {"Wrap", `import "fmt"`, `fmt.Errorf("%w: failed", e)`},
+	} {
+		for _, result := range []struct{ name, ty, value, zero string }{
+			{"Single", "error", source.value, "nil"},
+			{"Pair", "(int, error)", "n, " + source.value, "0, nil"},
+			{"First", "(error, bool)", source.value + ", true", "nil, false"},
+			{"Panic", "(int, error)", "8/n, " + source.value, "0, nil"},
+		} {
+			for _, branch := range []string{"", "Branch"} {
+				body := "return " + result.value
+				if branch != "" {
+					body = "if e == nil {return " + result.zero + "}\n" + body
+				}
+				add(source.name+result.name+branch, fmt.Sprintf("%s\nfunc F(n int, s string, e error) %s {\n%s\n}\n", source.imports, result.ty, body))
+			}
+		}
+	}
+	for _, helper := range []string{"Direct", "Call", "Pair", "Panic"} {
+		for _, op := range []string{"==", "!="} {
+			for _, side := range []string{"Left", "Right"} {
+				for _, use := range []string{"Test", "Branch"} {
+					test := "nil " + op + " e"
+					if side == "Right" {
+						test = "e " + op + " nil"
+					}
+					h, bind := "", "e := err\n"
+					switch helper {
+					case "Call":
+						h = "func H(e error) error {return e}\n"
+						bind = "e := H(err)\n"
+					case "Pair", "Panic":
+						v := "n"
+						if helper == "Panic" {
+							v = "8/n"
+						}
+						h = "func H(e error, n int) (int, error) {return " + v + ", e}\n"
+						bind = "_, e := H(err,n)\n"
+					}
+					ret := "bool {return " + test + "}"
+					if use == "Branch" {
+						ret = "int {if " + test + " {return n}\nreturn 0}"
+					}
+					name := helper + map[string]string{"==": "Eq", "!=": "Ne"}[op] + side + use
+					add(name, h+"func F(err error, n int) "+strings.Replace(ret, "{", "{\n"+bind, 1)+"\n")
+				}
+			}
+		}
+	}
+	// The most branches of each kind that the size limit admits. The proof
+	// must not take one path for each combination of them.
+	const pair, newError = "(int, error)", `import "errors"` + "\n"
+	for _, c := range []struct {
+		name               string
+		count              int
+		before, result     string
+		start, branch, end string
+	}{
+		{"Return", 15, "", "error", "", "if p# {return e}", "return nil"},
+		{"ReturnNew", 11, newError, "error", "", `if p# {return errors.New("#")}`, "return e"},
+		{"Set", 10, "", "error", "var r error", "if p# {r = e}", "return r"},
+		{"Clear", 11, "", "error", "", "if p# {e = nil}", "return e"},
+		{"ReturnPair", 8, "", pair, "", "if p# {return #, e}", "return n, nil"},
+		{"ReturnNewPair", 7, newError, pair, "", `if p# {return #, errors.New("#")}`, "return n, nil"},
+		{"ReturnPanic", 2, "", pair, "", "if p# {return 8/n, e}", "return n, nil"},
+		{"SetPair", 5, newError, pair, "x := 0", "if p# {\nx = #\ne = errors.New(\"#\")\n}", "return x, e"},
+		{"ReturnCall", 7, "func H(e error) error {return e}\n", "error", "", "if p# {return H(e)}", "return nil"},
+		{"Chain", 1, "func H(n int, b bool, e error) (int, error) {\nif b {return 0, e}\nreturn n, nil\n}\n", pair, "s := 0",
+			"v#, e# := H(n, p#, e)\nif e# != nil {return s, e#}\ns += v#", "return s, nil"},
+	} {
+		body, params := c.start+"\n", "n int, e error"
+		for n := 0; n < c.count; n++ {
+			body += strings.ReplaceAll(c.branch, "#", strconv.Itoa(n)) + "\n"
+			params += fmt.Sprintf(", p%d bool", n)
+		}
+		add(fmt.Sprintf("Many%s%d", c.name, c.count), fmt.Sprintf("%sfunc F(%s) %s {\n%s%s\n}\n", c.before, params, c.result, body, c.end))
+	}
+	return out
+}
+
 // all lists every case: the grid of specs, then the fixed shapes.
 func all() []kase {
 	var out []kase
@@ -709,7 +912,10 @@ func all() []kase {
 			}
 		}
 	}
-return append(append(append(append(append(append(append(append(out, mixed()...), branches()...), fixed...), comparisons()...), sequential()...), conditionLoops()...), scaling()...), structNests()...)
+	out = append(out, appended()...)
+	out = append(out, errorValues()...)
+	out = append(append(append(append(append(append(append(out, mixed()...), branches()...), fixed...), comparisons()...), sequential()...), conditionLoops()...), scaling()...)
+	return append(append(append(out, reads()...), branchReads()...), structNests()...)
 }
 
 type result struct {
@@ -719,8 +925,13 @@ type result struct {
 // These families must keep their roots, not just compile an emitted helper.
 // In particular, a refusal must not hide a loss of main's dead-arm proofs.
 func requiresRoot(name string) bool {
-	return strings.HasPrefix(name, "Compare") || strings.HasPrefix(name, "Sequential") ||
+	if strings.HasPrefix(name, "Append") {
+		return !strings.HasPrefix(name, "AppendConditional") && !strings.HasPrefix(name, "AppendGap") &&
+			!strings.Contains(name, "L5R")
+	}
+	return strings.HasPrefix(name, "Error") || strings.HasPrefix(name, "Compare") || strings.HasPrefix(name, "Sequential") ||
 strings.HasPrefix(name, "Conditions") || strings.HasPrefix(name, "Scale") ||
+		strings.HasPrefix(name, "Reads") || strings.HasPrefix(name, "BranchRead") ||
 		strings.HasPrefix(name, "Struct")
 }
 

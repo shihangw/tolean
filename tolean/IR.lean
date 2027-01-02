@@ -1049,6 +1049,13 @@ structure Names where
 /-- What the output writes after `match` and before the value. -/
 def Names.matchBinder (names : Names) : String := if names.matchHyp then "_h' : " else ""
 
+/-- Names that Lean declares in the namespace of a structure, so that neither a
+field nor a method of a structure can have one. Quotes do not help: `«mk»` is
+the same name. -/
+def structureNames : List String :=
+  ["mk", "rec", "recOn", "casesOn", "noConfusion", "noConfusionType", "ctorIdx",
+    "_sizeOf_1", "_sizeOf_inst"]
+
 /-- A source identifier, in quotes when Lean would not read it as a name: a
 keyword, or a name with `$`, which TypeScript allows. -/
 def identName (name : String) : String :=
@@ -1503,9 +1510,11 @@ def Decl.recursive (file : String) : Decl T E → Bool
 section
 variable [PrintTy T] [PrintOp E]
 
-/-- The type of a loop's state, such as `Int × Bool`. -/
+/-- The type of a loop's state, such as `Int × Bool`, or `Unit` for a loop that changes no
+local. -/
 def foldState (names : Names) (info : LoopInfo T) : String :=
-  " × ".intercalate (info.stateTypes.map (·.print names))
+  if info.stateTypes.isEmpty then leanName names "Unit"
+  else " × ".intercalate (info.stateTypes.map (·.print names))
 
 /-- The state of one step of a loop: the tuple of `names`, after `slot`, the
 value to return, in a loop that a `return` can end. -/

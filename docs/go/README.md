@@ -188,6 +188,12 @@ Go values. Review it with care.
 - A `range` loop over a slice becomes its own recursive function. `continue`
   is the recursive call, `break` returns the locals that the loop changes, and
   `return` leaves the function with its result.
+- A `break` in a `switch` leaves only the `switch`, also inside a loop. The
+  output moves the code after an `if` that breaks into the other branch.
+  Tolean refuses a `break` when it cannot move that code, as when the `if` has
+  an init statement and more code follows it.
+- The output leaves out code that can never run, such as a statement after an
+  `if` or a `switch` whose branches all return.
 - `int` and `int64` arithmetic wraps as Go's does, through `Go.wrap64`. A
   proof shows that the values stay in range and then reasons over `Int`.
 - Each definition comes after the ones it uses, as Go initializes package
@@ -229,7 +235,10 @@ A parameter without a name, as in `func Ignore(int) int`, still takes an
 argument. The output names it `_`, as the interpreter binds it. A function,
 a struct type, a field, a parameter or a local whose name Lean reads as a
 keyword, such as `partial`, is written quoted, as `«partial»`. The corpus
-package `keywords` shows this.
+package `keywords` shows this. A field, a method of
+a struct type or an interface method cannot be named `mk`, `rec`, `casesOn` or
+another name that Lean declares for every structure, and Tolean refuses such a
+package.
 
 A pure function may read a constant that the package declares at the top
 level, such as `const Limit = 100` or `const Fee int64 = 3`, alone or in a
@@ -301,10 +310,10 @@ reasons.
 
 A pure function may also use a struct type of the package whose fields have
 those four types, such as `type Point struct { X int; Y int }`, or are such
-struct types themselves, to any depth up to 64. An empty struct is one too. It may build
-one with `Point{}`, `Point{x, y}` or `Point{X: x, Y: y}`, which names every
-field once in order, `Point{X: x}`, which names some fields in order and
-gives the others their zero values, or declare one with `var p Point`, which holds the zero
+struct types themselves, to any depth up to 64. An empty struct is one too. It
+may build one with `Point{}`, `Point{x, y}`, `Point{Y: y, X: x}`, which can
+name the fields in any order, or `Point{X: x}`, which gives the other fields
+their zero values, or declare one with `var p Point`, which holds the zero
 value of each field, read a field with `p.X`, and set a field of a local
 with `p.X = e`, and compare two with `==` or `!=`, which compares every
 field. A field of a struct type is read as `r.a.x`, and a whole struct can be
@@ -312,11 +321,12 @@ passed, returned and copied. The output declares a `structure`, which derives
 `DecidableEq` when every field has one of the four types or is such a
 structure, writes `{ p with X := e }` for the
 assignment and `decide (p = q)` for `p == q`. An embedded field, a field of
-another type, and a keyed literal that changes the order of the fields keep
-the function on the string translation. So does `r.a.x = e`, which assigns a
-field inside a field, and a parameter or a local with the name of a struct
-type that another struct holds, because that name would hide the type in the
-output. The [record on nested structs](../decisions/2027-01-02-go-nested-structs.md)
+another type, and a keyed literal in another order than the fields with a
+value that can panic keep the function on the string translation. So does
+`r.a.x = e`, which assigns a field inside a field, and a parameter or a local
+with the name of a struct type that another struct holds, because that name
+would hide the type in the output. The
+[record on nested structs](../decisions/2027-01-02-go-nested-structs.md)
 gives the rules. The [decision record](../decisions/2026-11-26-go-structs.md)
 gives the reasons, and the corpus package `structs` shows the output.
 
@@ -511,6 +521,11 @@ or over a call. The
 [decision record](../decisions/2026-12-05-go-range-expr.md) gives the
 details, and the corpus package `rangeexprs` shows the output.
 
+A loop may leave out the element or write `_` for it. `for range e`,
+`for _ = range e` and `for _, _ = range e` are the loop over the elements of
+`e` whose element has the name `_x'` in the output, which no Go name can be.
+`for i, _ := range s` is `for i := range s`.
+
 The proved path accepts values of type `error`: `nil`, `errors.New(s)`, and
 `fmt.Errorf` with a literal format that starts with `%w` and has no other
 verb, when the file imports the package by its exact standard library path,
@@ -527,7 +542,7 @@ sentinel errors, `errors.Is`, `.Error()`, other uses of `fmt` and errors in
 struct fields or slices stay refused, because Go compares errors by
 identity, which the model leaves out. The
 [decision record](../decisions/2026-12-05-go-errors.md) gives the details,
-and the corpus package `errs` shows the output.
+and the corpus package `errs` shows the output and the certificate.
 
 The string translation also accepts a comparison of an error with a
 package-level variable that `errors.New` initializes, such as
@@ -562,8 +577,8 @@ form before the proved path reads the package. It also writes a local
 `p := &T{…}` as a struct, and a function that returns a new `*T` as one that
 returns a `T`. It accepts a pointer only when no second name can reach the
 struct, as the [decision record](../decisions/2026-12-31-go-pointer-receivers.md)
-explains. No theorem covers the pass yet, so a certificate leaves out each
-function that it changes. The random test described below compares the output
+explains. The kernel checks the pass when it certifies an entry function
+in the [supported subset](../plans/go-proofs.md#local-pointers). The random test described below compares the output
 with Go and with an interpreter that has real pointers.
 
 The proved path also accepts a counted loop at any position in a body:
@@ -696,6 +711,84 @@ interpreter returns for the same call, or has the same kind of panic, in every
 order `late`. The parser stays trusted. It is a `partial def`, so the kernel cannot run it, and
 the certificate cannot check that `decls` is what the source says.
 
+For a package with pointers, `--certify` and `"certify": true` in `tolean.json`
+ask the kernel to check the pointer pass too. The package must have at
+least one pointer method or constructor. A local pointer alone does not
+qualify. The check covers one struct with `int`, `bool` or `string` fields.
+A local can start with `p := &T{}` or a constructor call. The code can
+use branches and early returns but cannot copy a pointer.
+
+The pointer check also accepts a fresh local such as `xs := []int{a, b}`.
+It can read `xs[i]` and write `xs[i] = v`. An index outside the slice
+causes the same panic in the source and the translation. The function
+cannot copy the slice or pass it to another function. It can pass an
+element and read `len(xs)`.
+
+The statement right after the unkeyed literal can be
+`xs = append(xs, v, w)`. The checker adds the number of new elements to
+the number in the literal, and proves that the sum fits in a signed 64-bit
+integer. This step needs no bound on the values of the elements.
+
+The value certificate can also cover a read such as `xs[i]` after this
+append. The literal and the append must be the only two bindings of `xs`.
+They must be consecutive in the same block. A branch can enclose both
+statements but cannot guard just the append. The elements can be constants,
+unchanged parameters or simple arithmetic on them. A call in an element
+or a later write can prevent that certificate. A function that reads such
+a slice by index can have at most four slice index checks in total.
+
+The check covers the whole package. If any function uses `make`, a map or
+another form of `append`, no pointer code in the package gets a certificate,
+even when that function is not a root. A loop can declare a fresh slice
+and append to it in the next statement on each iteration. It cannot grow
+a slice declared outside the loop. The check also excludes `len` of
+anything but a local slice that it accepts.
+A function that neither uses pointers nor calls code that does keeps its
+usual theorem. A function that passes the check can also miss its value
+theorem. For example, two indexed writes followed by a read get none
+([#406](https://github.com/shihangw/tolean/issues/406)).
+
+Two loop forms can read and update fields or call methods:
+`for i := a; i < b; i++` and `for i < b { …; i++ }`. The body must leave
+the upper bound unchanged. Only the indicated increment can change `i`.
+Both forms allow `break`. Only the first allows `continue`, because in the
+second it would skip the increment. The pointer check excludes nested loops,
+`range` and other conditions. See the [plan](../plans/go-proofs.md#local-pointers).
+
+The loop certificate can use the result of a reader in a local, as in
+`s = s + t.Get(i)` or `v := t.Get(i)`. The proof needs the type of each
+local the loop reads. It can infer the receiver type from `t := &T{}`
+and keep it after a field update. If it cannot infer a local's type, the
+command names that local.
+
+The proved path also handles field writes in these two loop forms without
+pointers. This can change the printed definition. A fold can replace a
+separate recursive loop helper.
+
+The pointer check can relate an early `return` in a loop, but the value
+certificate cannot cover that loop. The command reports the missing theorem.
+The check alone says nothing if the value interpreter gives no result.
+A certificate proves an outcome for a finite loop. Fuel 64 in the value
+certificate limits call depth, not the number of iterations. The store
+interpreter may need more fuel. No theorem promises an outcome for a loop
+that runs forever.
+
+For each covered entry `F` that needs the pass, `F_cert` relates the printed function
+to the store interpreter in `tolean.Go.Spec.Run` on the original declarations.
+The theorem uses the order from left to right. For inputs whose integers
+fit in 64 signed bits, the interpreter returns the same value or raises the
+same panic with some fuel. The all-orders theorem about the owner form
+is available as `owner.F_cert`. Independent functions keep their usual
+all-orders theorem on the original tree, without bounds on integer inputs.
+
+The manifest lists only the theorems about the original declarations.
+For the store theorem, read `Matches` in `Go/Certify/Pointer.lean` alongside
+`Returns` in `Go/Proof/RunExpr.lean` and `Has` and `InRange` in
+`Go/Proof/RunEval.lean`. The certificate checks the entry signatures once
+for the package. The command prints a `no theorem` line for each method,
+constructor or other reached function without a source theorem. If the
+package fails the check, pointer code has no certificate.
+
 The link proof composes equations for the individual Go operations. An
 index of an encoded slice encodes the native element, and a write encodes
 the native write. The index lemma also checks the zero value used outside
@@ -706,10 +799,10 @@ The [decision record](../decisions/2026-12-04-go-compositional-links.md)
 lists the lemmas and the remaining admission limits.
 
 The shape enumerator checks every emitted certificate, including one that
-covers only a helper. Across 1,568 shapes, Lean accepts 726 complete
-certificate packages and rejects none. The admission rules have
-not changed, so chained indexes and the existing depth limits still
-receive explicit refusal reasons.
+covers only a helper. Of the 35 shapes for append, 20 get certificates
+that Lean accepts. The other 15 fall outside the rule above. The
+[plan](../plans/go-proofs.md#compositional-go-link-lemmas) records the
+results for the full set.
 
 The loop-step proof links each sequential branch before it opens the next
 statement. Successful arms join inside the encoded state, and a helper
@@ -737,13 +830,25 @@ then Lean rejects its certificate.
 
 A theorem covers a function whose parameters and result are `int`, `int64`,
 `bool`, `string`, a struct of the package, or a slice of one of these or of
-a slice of one, also
-when it can panic, and a function with several such results. The certificate
+a slice of one. It can also cover a function that can panic or has several
+such results. The certificate
 defines an encoder for each struct, such as `enc.Point`, which gives the
 interpreter's value of a printed `Point`. A slice is encoded element by
 element, and several results are `Val.pair` of the first and the rest, as
-the interpreter returns them. The reasons for the other functions are a
-loop that the certificate cannot prove yet. A function that uses
+the interpreter returns them.
+
+A small function can also take or return an `error`, alone or in a tuple
+such as `(int, error)`. Its theorem relates the translation to the value
+interpreter for every abstract `Go.error` and every evaluation order. It
+covers tests against `nil`, not the identity of Go errors or the execution
+of formatting methods. The certificate uses `Val.err` for an error value,
+including `nil`. A panic is a separate outcome.
+
+This rule also applies to callers. Neither the function nor its helpers
+may loop, index or slice. To limit the work of the link proof, the
+translator counts parameters, IR expressions and bindings, counting each
+helper once per call, and stops at 48 in total. These limits do not apply
+when an error is only a local and no call uses the rule. A function that uses
 package-level variables takes them as parameters and returns their new
 values after its results, in the interpreter and in the printed Lean, so
 its theorem has the form of any other. The

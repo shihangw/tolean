@@ -71,8 +71,9 @@ that the specification gives it. Each one is a bug under the first rule.
 ### Coverage by section
 
 "Proved" means that the proved path translates the construct and
-`translate_sound` covers it. "Unproved" means that only the string
-translation writes it. A section that the audit did not probe says so.
+`translate_sound` covers it. "Unproved" includes code that only the string
+translation writes and pointer code outside the checked subset. A section
+that the audit did not probe says so.
 
 | Section | Proved | Unproved | Refused or missing |
 |---|---|---|---|
@@ -82,8 +83,8 @@ translation writes it. A section that the audit did not probe says so.
 | Boolean, numeric and string types | `bool`, `int`, `int64`, `string` | | `int8` to `int32`, the unsigned types, `byte`, `rune`, floats, complex numbers; the length of a string in bytes was not probed, because the probe needed `\u` |
 | Array types | | | All of it. Arrays are values, so an assignment copies |
 | Slice types | A list, for a slice with one name | `make` with a length | Shared slices, capacity, `cap`, a nil slice as distinct from an empty one |
-| Struct types | Structs of supported fields, `==`, zero values | | Embedded fields, a struct that a pointer reaches |
-| Pointer types | | A local pointer with no copy | A copied pointer, a pointer parameter, a nil pointer |
+| Struct types | Structs of supported fields, `==`, zero values | Fields through a local pointer | Embedded fields |
+| Pointer types | | A local pointer with no copy, a fresh pointer result | A copied pointer, a pointer parameter, a nil pointer |
 | Function types | | A function parameter, as a pure Lean function | Function literals and closures |
 | Interface types | | A method call on an interface parameter | `any`, interface values, type assertions, type switches |
 | Map types | | A local map from `make`, with struct keys | Map literals, `delete`, a nil map, iteration |
@@ -102,7 +103,7 @@ translation writes it. A section that the audit did not probe says so.
 | Address operators | | `&T{…}` into a local | Everything else |
 | Conversions | To a named string or integer type, between `int` and `int64`, and a byte of a string to `int64` | | The other numeric types, and between strings, bytes and runes |
 | Order of evaluation | [Every order](../decisions/2026-12-23-go-any-order.md) of the operands that Go leaves open | | Two operands that can panic in different ways |
-| Assignment statements | Locals, fields, tuples, `xs[i] = e`, `op=` on locals | | A tuple assignment to elements, `op=` through a pointer |
+| Assignment statements | Locals, fields, tuples, `xs[i] = e`, `op=` on locals, `op=` through a pointer and `y.f = x.m()` for a changing method in the checked subset | Other pointer writes | A tuple assignment to elements |
 | If and switch statements | `if`, expression switches with lists and `default` | | `fallthrough`, type switches |
 | For statements | Counted loops and the listed condition loop | A counted loop inside a counted loop | Other condition loops, `for {}` |
 | For statements with range clause | A slice, in all three forms | | An integer, a string, an array, a map, a channel, a function |
@@ -218,10 +219,10 @@ the checks that this model replaces.
 5. **The owner form.** One ownership inference replaces the checks for
    maps, pointers and slices. Certificates against the store cover it, and
    these constructs move to the proved path.
-   Methods with a pointer receiver and local pointers are on the proved path
-   now, but no theorem covers the pass that rewrites them yet. The
-   [record on pointer receivers](../decisions/2026-12-31-go-pointer-receivers.md)
-   gives the order of the remaining work.
+   For the subset below, `PointerPass.lower_agrees` checks the actual output
+   of `Pointers.lower` against the hypotheses of `calls_agree`. The kernel
+   repeats this check in each pointer certificate. See the
+   [record on pointer receivers](../decisions/2026-12-31-go-pointer-receivers.md).
 6. **The world and errors.** Calls on an interface parameter become proved
    state steps. Errors get an identity. The standard library is an
    allow-list whose entries cite their documentation.
@@ -238,30 +239,139 @@ because each of them would otherwise extend the string translation.
 Ordinary translation keeps a list of writes, newest first. It counts each
 key once for `len`. A local struct can hold maps if each field starts with a
 fresh map. Copies stay refused because a copy would share those writes.
-Iteration stays refused because Go does not specify the order. Certificates
-need a model of lookup and update in the interpreter and a proof that the
-list gives the same result, including the zero value for a missing key.
+Iteration stays refused because Go does not specify the order.
+
+`Spec/IntMap.lean` defines the contents of a local `map[int]int`. The
+operations in `IR/IntMap.lean` agree with the store on evaluated operands
+(`Proof/IntMap.lean`). A missing key gives zero and a false second result.
+A write to a nil map panics. No program uses these operations yet.
+
+Next, [restrict map access to the owner](../decisions/2027-01-01-go-map-owners.md)
+in both the value interpreter and the IR evaluator. The proof must cover
+the order of operand evaluation before a write and the two results of a
+lookup. The proved translator and its certificates still exclude maps.
 
 ## Local pointers
 
 `tolean/Go/Translate/Pointers.lean` gives each local pointer a struct of its
-own, and the string translation does the same for the functions that this pass
-leaves out. A method
-that changes its receiver returns the new struct after its results. This is
-correct because no second name can reach the struct: a copy of the pointer is
-refused, a function can return only a new struct, and an interface argument
-runs with the struct as its whole state. Certificates need an interpreter that
-models addresses, and a proof that a program without copies gives the same
-result as this translation.
+own. A method that changes its receiver returns the new struct after its
+results. In `y.f = x.m()` the caller takes that struct back before it sets
+`y.f`, even when `y` is `x`. The kernel can check this order with
+`PointerPass.check` in `tolean/Go/Proof/PointerPass.lean`. If it succeeds,
+`run_lower_agrees` shows that the store interpreter can match each result
+or panic of the value interpreter for a checked entry function. The proof
+assumes 64-bit `int`. On its own it does not prove termination.
+
+For each entry that needs the pass and has a certificate for its owner form, the value
+certificate supplies a result or a panic. `PointerPass.source_sound` in
+`tolean/Go/Certify/Pointer.lean` uses that fact and the kernel check to prove
+that the store interpreter on the original declarations reaches that outcome
+with some fuel. Independent functions keep their all-orders theorems on the
+original declarations whether the check succeeds or fails. The manifest
+names only the source theorems. The command prints a `no theorem` line
+for each reached function without one, including methods and constructors.
+In a package marked `certified`, list each such name in `uncovered`.
+
+The package must have a pointer method or constructor. A local pointer
+alone does not qualify. The checker accepts one struct with distinct,
+nonblank fields. Fields and
+parameters can have type `int`, `bool` or `string`. Methods also
+take a named pointer receiver. The checker rejects variadic calls and pointer
+parameters. The entry theorem requires related argument values. An entry
+function returns one scalar of those types. A constructor returns a fresh
+pointer. A method can return one scalar or nothing. A changing method can end in an
+explicit `return`. A resultless reader must fall through. The proof checks
+that exit but not a call to such a reader as a statement.
+
+Scalar expressions include `+`, `-`, `*`, `/`, `%`, unary `-`, comparisons and
+Boolean operations.
+The checker also handles string concatenation and byte indexing. It leaves
+out operations on two untyped integers, `len` on strings, bitwise operators,
+shifts and unary `+`.
+
+The checker rejects `var` declarations, assignments to several targets,
+`_ = p.n` and a compound assignment to a local, such as `x += 2`. A method
+can change its receiver and return a value, but then the checker accepts the
+call only in an assignment to a field.
+
+Local pointers start with `p := &T{}` or a constructor call. The check
+rejects reassignment such as `p = &T{}` and pointer copies. Package variables
+and methods that write them stay outside. The checker handles
+`if` and `else` with early returns. It rejects initializers that the pass
+rewrites.
+
+Nested structs fail the check. Before accepting them, replace the scalar
+field premise in `FieldTypes` and `HasFields` with a recursive relation and
+prove that both interpreters agree on copying and zero values. The checker
+can then track more than one struct.
+
+The checker uses `BasicCode.count` for `for i := a; i < b; i++` and
+`BasicCode.while` for `for i < b { …; i++ }`. Bounds can use integer
+variables and literals with the supported forms of `+`, `-` and `*`.
+The upper bound must not read the counter. The body may not change or
+shadow the counter or a name that the upper bound reads, apart from the
+final increment in the second form. The checker tests these conditions on
+the owner body, including the assignments that method calls produce.
+A field assignment changes the whole struct for this test. The same guard
+allows a counted loop or a condition loop to update fields on the proved
+path in a package without pointers.
+
+The loop proof needs the types of the locals it reads. It can recover the
+type of a receiver from a struct literal, including the one that the pass
+writes for `&T{}`. A read such as `s = s + t.Get(i)` can then have a
+certificate even though the loop never writes `t`. The proof uses loop
+lemmas for calls only when a callee can run a loop.
+
+Both forms admit field updates, method calls and `break`. A counted loop
+also admits `continue`. The checker rejects a `continue` that could skip
+the increment in a condition loop. It excludes nested loops, other loop
+conditions and `range`. The check relates a
+`return` from either loop, but the value certificate does not yet cover a
+loop that can return. It also needs a local that the loop changes and a
+proof for each callee. The command names every missing source theorem.
+
+The value interpreter traverses a finite list of counter values. Each
+iteration uses the same call fuel. A value certificate at fuel 64 therefore
+does not limit the trip count to 64. The store proof supplies some fuel
+for the source run, not a fixed bound. If the value interpreter has no
+outcome, the pass theorem alone gives no conclusion. No proof here covers
+an infinite loop.
 
 ## Local slices
 
-Ordinary translation writes an element with `Go.indexSet`, which returns a new
-list. This is correct because the written slice has one name: a syntactic check
-over the whole function refuses a write when any statement could share the
-slice. A certificate for element writes already covers a fresh local slice in
-the proved subset. To certify the rest, the interpreter needs slices with a
-backing array, and the check needs a proof that no other name reaches it.
+The proved translator writes `xs[i] = v` as `Go.sliceSet`. It translates
+`xs = append(xs, v)` as list concatenation. `Owned.check` rejects a write
+when another name might share the array. The value interpreter also uses
+lists. The ordinary certificate proves agreement with that interpreter,
+not that the array has one owner.
+
+For an entry that needs the pointer pass, `PointerPass.check` now builds
+a proof of ownership for `xs := []int{…}` with no keys. It checks each
+element, read and write against the store rules. It rejects aliases, slice
+parameters and results, other element types, `var`, `make` and reslicing.
+It accepts `len(xs)`. The existing value proof must also succeed. For
+example, it can handle a read after one indexed write but not after two
+in sequence.
+
+`BasicCode.boundedAppend` allows a statement to establish the length bound
+for the next append. The checker uses an unkeyed literal immediately
+before `xs = append(xs, …)`. The two lists of expressions give the exact
+length on success. The kernel checks the sum against the largest signed
+64-bit integer. The store proof covers both reuse and allocation, without
+a new input premise or a change to the value interpreter. The certificate
+can index the result of an append to a local integer list literal when both
+lists have simple elements and the local has no other binding. The proof
+requires the two statements to be consecutive in the same block. A branch
+or a loop can enclose both. A loop then starts each iteration with a fresh
+slice. A function that uses this can have at most four index checks, because
+more can exhaust the proof budget.
+
+A loop that grows one slice across iterations still needs a bound. For
+`for i := a; i < b; i++`, start with the length before the loop and add
+at most `max(0, b - a)` times the largest number of elements that one
+iteration can append. Compute that bound as a mathematical integer, not
+with Go subtraction, which can wrap. The loop proof must carry the bound
+through each step and account for every path that can reach the append.
 
 ## Function parameters and generic functions
 
@@ -285,7 +395,7 @@ Go guide documents it from then on.
 | Later: a named type over a composite type, such as `type Pair [2]int` or `type Q P` for a struct `P` | Needs arrays, and struct identity under a second name | Refused until then |
 | Done: `==` and `!=` on structs, as `decide (p = q)` on a structure that derives `DecidableEq`; a keyed literal that leaves out fields, in field order, with zero values for the rest; and `var s S` without a value, as the code of `S{}` ([decision](../decisions/2026-11-26-go-structs.md)) | The structure with the zero value of each field | |
 | Done: a field whose type is a struct of the subset, read, built, passed, copied and compared ([decision](../decisions/2027-01-02-go-nested-structs.md)) | Nested structures; `r.a.x` | |
-| A struct with a field of any other type, a keyed literal that reorders fields, and an assignment to a nested field | A structure, and `{ s with f := e }` for an assignment to a field | Embedded fields, and a struct that a pointer can reach |
+| A struct with a field of any other type, a keyed literal that reorders fields when a value can panic, and an assignment to a nested field | A structure, and `{ s with f := e }` for an assignment to a field | Embedded fields |
 | Done: `error`, `errors.New` and `fmt.Errorf` with a literal format that starts with `%w`, and `==` or `!=` with `nil` ([decision](../decisions/2026-12-05-go-errors.md)) | `Option GoError`, as today; `Go.isNil` for a comparison with `nil` | Other uses of `fmt` and `errors`, comparing two errors that are not `nil`, package-level sentinel errors, and errors in struct fields or slices |
 
 ### Statements and loops
@@ -332,9 +442,9 @@ followed gc.
 
 | Go | Lean | Refused |
 |---|---|---|
-| A method on a value receiver of a struct type, and calls `x.M(…)` | The function `T.M` that takes the receiver first, proved through the function proof; see the [decision record](../decisions/2026-11-30-go-methods.md) | Pointer receivers, methods on other types, a method name that several types declare, calls of methods that can panic, method values |
+| A method on a value receiver of a struct type, and calls `x.M(…)` | The function `T.M` that takes the receiver first, proved through the function proof; see the [decision record](../decisions/2026-11-30-go-methods.md) | Methods on other types, a method name that several types declare, calls of methods that can panic, method values |
 | Later: certificates for chained indexes, an index at a value that another index or a call gives | Both admission layers now use compositional link lemmas ([decision](../decisions/2026-12-04-go-compositional-links.md)). All 322 emitted certificates in the 1,254-shape enumerator compile. No known proof failures are tolerated. Admission still refuses chained indexes such as `g[g[i]]`, an index at a call result or a local assigned by a branch, a loop or a second write. The existing depth caps remain until a separate admission change tests their wider fragment | The corpus package `index3` lists the functions that remain refused in its `uncovered` file. `deepIndex` and `branchIndex` keep their explicit reasons |
-| Later: certificates for pointer receivers | The proved path leaves out a method with a pointer receiver `(r *T)` (`Eval.recvOf`), so no certificate meets one. A certificate theorem waits until the proved path accepts it | Refused until then |
+| Certificates for pointer receivers | The kernel checks the pass and the translation for the subset above | Other pointer code and separate source theorems for methods |
 | A call of a method on an interface parameter, such as a store | A step in `StateM State`, as today, built from the shared piece for external calls | Interfaces that the package implements itself |
 | Code that only feeds observability, such as tracing | Nothing: the translator erases it, as today, and a proof shows that the erased statements change no other value | |
 | Later: removing the string translator (`Translate.lean`) | The last step. The proved path must write every function that the string translator writes now, so that nothing falls back to it. The corpus package `ledger` needs the calls of methods on an interface parameter as `StateM` steps, errors from `fmt.Errorf` with arguments and `(T, error)` results as `Option GoError`, a `return` inside a loop, and the proof that erased statements change no other value. Every other Later row of these tables must be done too | The string translator writes what the proved path refuses, as the corpus package `stringpath` shows, until then |
@@ -343,7 +453,7 @@ followed gc.
 
 | Check | What it does |
 |---|---|
-| Certificates | Prove the printer link for one file, as TypeScript's certificates do. `"certify": true` in `tolean.json`, or `translate-go --certify`, covers functions of `int`, `bool`, `string`, structs, slices, slices of slices and several results, and counted and `range` loops, also ones that can `break`, panic or call a function, loops over struct locals and struct elements, methods with a value receiver, and functions that read or assign package-level variables ([decision](../decisions/2026-11-30-go-certificates.md)). In a corpus package marked `certified`, every function has a theorem except the ones that its `uncovered` file lists, which must have none; the chained indexes that `deepIndex` leaves out are such entries (#406, #425). Nested loops and pointer receivers wait on the proved path (see Statements and loops, and Methods and effects) |
+| Certificates | Prove the printer link for one file, as TypeScript's certificates do. `"certify": true` in `tolean.json`, or `translate-go --certify`, covers functions of `int`, `bool`, `string`, structs, slices, slices of slices and several results, and counted and `range` loops, also ones that can `break`, panic or call a function, loops over struct locals and struct elements, methods with a value receiver, and functions that read or assign package-level variables ([decision](../decisions/2026-11-30-go-certificates.md)). In a corpus package marked `certified`, every function has a theorem except the ones that its `uncovered` file lists, which must have none; the chained indexes that `deepIndex` leaves out are such entries (#406, #425). Certificates for nested loops remain open. See Local pointers for the subset with a store theorem |
 
 ### Compositional Go link lemmas
 
@@ -353,9 +463,14 @@ each operation after its arguments have values. The index and write lemmas
 commute with the encoder, and the branch lemmas preserve the condition.
 The former 56 failing certificate packages all compile. Of these, 51 now
 certify the root; five already refused the root and now compile its helper's
-certificate. The enumerator now covers 1,568 cases: 494 compiled roots,
-825 refused roots and 249 shapes outside the translator. Lean accepts
-726 complete certificate packages and rejects none.
+certificate.
+
+The enumerator now covers 1,603 cases. The 35 append cases add 20 roots
+that Lean accepts and 15 refusals. Across the full set, Lean accepts 744
+certificate packages. Two more time out in the loop step:
+`ScaleHelperArmL1B09` and `ScaleHelperArmL1B10`. Both also time out on
+main at `f9e77243` with identical translations and certificates
+([#623](https://github.com/shihangw/tolean/issues/623)).
 
 Struct comparisons now simplify their fields in the per-construct pass.
 The loop-step proof now composes sequential statements before it opens

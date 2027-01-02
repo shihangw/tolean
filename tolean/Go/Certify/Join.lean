@@ -218,6 +218,8 @@ theorem ite_boolVal (c : Prop) [Decidable c] (a b : Bool) :
     (if c then Val.bool a else .bool b) = .bool (if c then a else b) := by split <;> rfl
 theorem ite_strVal (c : Prop) [Decidable c] (a b : String) :
     (if c then Val.str a else .str b) = .str (if c then a else b) := by split <;> rfl
+theorem ite_errVal (c : Prop) [Decidable c] (a b : tolean.Go.error) :
+    (if c then Val.err a else .err b) = .err (if c then a else b) := by split <;> rfl
 theorem ite_pairVal (c : Prop) [Decidable c] (a b x y : Val) :
     (if c then Val.pair a b else .pair x y) =
       .pair (if c then a else x) (if c then b else y) := by split <;> rfl
@@ -265,6 +267,8 @@ structure State where
   /-- The printed functions, and the loop lemmas. -/
   natives : Array Name
   loops : Array Name
+  /-- Also prove a short body. -/
+  short : Bool := false
   /-- The conditions of the branches taken. -/
   path : Array FVarId := #[]
   /-- For each known local, that the environment holds its value. -/
@@ -307,6 +311,12 @@ def view (s : State) (cut : Bool) (wrap : Option Expr) (e : Expr) (depth : Nat :
     if wrap.isNone && args.size == 6 then return .bind args[4]! args[5]!
   | .const ``Except.bind _ =>
     if wrap.isNone && args.size == 5 then return .bind args[3]! args[4]!
+  -- Unfolding a printed function can unfold `>>=` and `pure` to the
+  -- projections of the instance (#625).
+  | .proj ``Bind 0 _ =>
+    if wrap.isNone && args.size == 4 then return .bind args[2]! args[3]!
+  | .proj ``Pure 0 _ =>
+    if wrap.isNone && args.size == 2 then return ← view s cut (some args[0]!) args[1]! depth
   | .const n _ =>
     if [``throw, ``throwThe, ``MonadExcept.throw, ``MonadExceptOf.throw].contains n then
       return .other (← whnfD e)
@@ -401,6 +411,7 @@ def encoder (α : Expr) (depth : Nat := maxDepth) : MetaM Expr := do
   | .const ``Int _ => return mkConst ``Val.int
   | .const ``Bool _ => return mkConst ``Val.bool
   | .const ``String _ => return mkConst ``Val.str
+  | .app (.const ``Option _) (.const ``tolean.Go.GoError _) => return mkConst ``Val.err
   | .app (.const ``List _) β =>
     let f ← encoder β depth
     return .lam `xs α (mkApp (mkConst ``Val.slice)
@@ -413,6 +424,7 @@ def decoder (α : Expr) (depth : Nat := maxDepth) : MetaM Expr := do
   | .const ``Int _ => return mkConst ``decInt
   | .const ``Bool _ => return mkConst ``decBool
   | .const ``String _ => return mkConst ``decStr
+  | .app (.const ``Option _) (.const ``tolean.Go.GoError _) => return mkConst ``decErr
   | .app (.const ``List _) β => return mkApp2 (mkConst ``decSlice) β (← decoder β depth)
   | _ => throwError "go_join: no decoder for {α}"
 
@@ -429,12 +441,31 @@ def stateEncoder (n : Nat) (τ : Expr) : MetaM Expr :=
           (← go n τ.appArg! (← mkAppM ``Prod.snd #[t]))
     mkLambdaFVars #[t] (← mkListLit (mkConst ``Val) (← go n τ t))
 
-/-- `e` simplified with what is known here. -/
-def reduce (s : State) (e : Expr) : MetaM Simp.Result := do
+/-- `e` simplified with what is known here, and with `rules`. -/
+def reduceWith (s : State) (e : Expr) : MetaM Simp.Result := do
   let mut thms := s.simp.simpTheorems
   for h in s.path ++ s.facts.map (·.2) do
     thms ← thms.addTheorem (.fvar h) (mkFVar h)
   return (← simp e (s.simp.setSimpTheorems thms) s.procs).1
+
+/-- `e` simplified with what is known here.
+
+The rules can unfold `IR.functions ir`, the whole package, and `simp` would
+then walk it in every call. So the functions stay a variable, unless the
+result still needs them, as for a call in an expression (#623). -/
+def reduce (s : State) (e : Expr) : MetaM Simp.Result := do
+  let some fs := e.find? fun t => t.isAppOfArity ``IR.functions 1 && !t.hasLooseBVars
+    | reduceWith s e
+  let short ← withLocalDeclD `fs (← inferType fs) fun x => do
+    let r ← reduceWith s ((← kabstract e fs).instantiate1 x)
+    let expr ← instantiateMVars r.expr
+    if expr.containsFVar x.fvarId! then return none
+    let proof? ← r.proof?.mapM fun p => do
+      return (← mkLambdaFVars #[x] (← instantiateMVars p)).beta #[fs]
+    return some { r with expr, proof? }
+  match short with
+  | some r => return r
+  | none => reduceWith s e
 
 /-- `e = some v`, by simplification. -/
 def reduceSome (s : State) (e : Expr) : MetaM (Expr × Expr) := do
@@ -451,6 +482,10 @@ def prove (s : State) (g : MVarId) : MetaM Unit := g.withContext do
   for h in s.path do
     if ← isDefEq (← h.getType) r.expr then
       return ← g.assign (← mkEqMPR (← r.getProof) (mkFVar h))
+  -- The printed zero of a struct and its `Inhabited` zero can differ in
+  -- syntax only (#625).
+  if let some (_, a, b) := r.expr.eq? then
+    if ← isDefEq a b then return ← g.assign (← mkEqMPR (← r.getProof) (← mkEqRefl a))
   throwError "go_join: not proved: {r.expr}"
 
 /-- After `∀ m, ρ'.lookup m = f m`, name what `ρ'` holds. -/
@@ -494,6 +529,21 @@ def stringList (e : Expr) : MetaM (List String) := do
     return n
 
 def newGoal (ty : Expr) : MetaM MVarId := return (← mkFreshExprSyntheticOpaqueMVar ty).mvarId!
+
+/-- Prove `lhs = v` from `pre`, the value of `lhs` without the conditions of
+this branch. The second proof of a condition then simplifies only that value,
+not the expression again (#623). -/
+def proveFrom (s : State) (pre : Simp.Result) (g : MVarId) : MetaM Unit := g.withContext do
+  let saved ← saveState
+  try
+    let some (_, _, v) := (← instantiateMVars (← g.getType)).consumeMData.eq?
+      | throwError "go_join: not an equation"
+    let k ← newGoal (← mkEq pre.expr v)
+    g.assign (← mkEqTrans (← pre.getProof) (mkMVar k))
+    prove s k
+  catch _ =>
+    saved.restore
+    prove s g
 
 /-- The function `ref` of the output: its parameters and its body. -/
 def findFunction (fs ref : Expr) : MetaM (List String × Expr) := do
@@ -640,9 +690,10 @@ def step (depth : Nat) (s : State) (g : MVarId) : MetaM Unit := g.withContext do
     let pf ← mkAppOptM (if pure then ``join_ite_ok else ``join_ite) #[none, some R, none, none, none, none, none, none, some p,
       some inst, none, none, some (mkMVar gt), some (mkMVar gf), some (mkMVar ga), some (mkMVar gb)]
     g.assign pf
+    let value ← reduce s cond
     for (g, last) in [(gt, false), (gf, false), (ga, true), (gb, true)] do
       let some (s, g) ← assume s g | continue
-      if last then step depth s g else prove s g
+      if last then step depth s g else proveFrom s value g
   | some ``tolean.IR.Body.letState =>
     let .bind x k ← view s true none x | throwError "go_join: no join in {x}"
     let ns ← stringList (arg 3)
@@ -829,7 +880,7 @@ def runLink (s : State) (g : MVarId) (target : Expr) : MetaM Unit := do
   let fs := lhs.getArg! 0
   let ref := lhs.getArg! 1
   let (ps, body) ← findFunction fs ref
-  if loopsOf body < 2 && joins body < 3 then throwError "go_join: short"
+  if !s.short && loopsOf body < 2 && joins body < 3 then throwError "go_join: short"
   let ps' ← mkListLit (mkConst ``String) (ps.map toExpr)
   let entry ← mkAppM ``Option.some #[← mkAppM ``Prod.mk #[ps', body]]
   let result := rhs.appArg!
@@ -881,7 +932,7 @@ def run (s : State) (g : MVarId) : MetaM Unit := g.withContext do
   let target := (← instantiateMVars (← g.getType)).consumeMData
   if target.isEq then return ← runLink s g target
   unless [``FoldRanM, ``ForInRanM].any target.isAppOf do throwError "go_join: not a loop body"
-  if joins target < 3 then throwError "go_join: few joins"
+  if !s.short && joins target < 3 then throwError "go_join: few joins"
   let facts := factsOf (← getLCtx)
   let s := { s with facts }
   let ρ := target.appFn!.appArg!.getArg! 2
@@ -893,9 +944,10 @@ def run (s : State) (g : MVarId) : MetaM Unit := g.withContext do
 end Join
 
 open Lean Elab Tactic Meta in
-/-- Prove a link of a long body one statement at a time. The rules evaluate
-expressions and unfold the printed functions. -/
-elab "go_join" "[" rules:Lean.Parser.Tactic.simpLemma,* "]" : tactic => withMainContext do
+/-- Run `Join.run` on the main goal with `rules`. With `short`, also on a
+body with few joins. -/
+def Join.tactic (short : Bool) (rules : Syntax.TSepArray `Lean.Parser.Tactic.simpLemma ",") :
+    TacticM Unit := withMainContext do
   let stx ← `(tactic| simp [-List.foldlM_cons, assigned, setNames, lookup_set_self,
     lookup_set_ne, isSome_lookup_set, $rules,*])
   let { ctx, simprocs, .. } ← mkSimpContext stx (eraseLocal := false)
@@ -912,7 +964,15 @@ elab "go_join" "[" rules:Lean.Parser.Tactic.simpLemma,* "]" : tactic => withMain
         loops := loops.push n
     | _ => pure ()
   let g ← getMainGoal
-  Join.run { simp := ctx, procs := simprocs, natives, loops } g
+  Join.run { simp := ctx, procs := simprocs, natives, loops, short } g
   replaceMainGoal []
+
+/-- Prove a link of a long body one statement at a time. The rules evaluate
+expressions and unfold the printed functions. -/
+elab "go_join" "[" rules:Lean.Parser.Tactic.simpLemma,* "]" : tactic => Join.tactic false rules
+
+/-- `go_join` on a body of any length, for a proof that the other tactics
+cannot close. -/
+elab "go_join_short" "[" rules:Lean.Parser.Tactic.simpLemma,* "]" : tactic => Join.tactic true rules
 
 end tolean.Go.Certify

@@ -20,9 +20,9 @@ pointer is one of these: the read or the assignment of a field, the call of a
 method, and `return p` of a local pointer. A name that the function declares
 twice is left out too, so a name always means one variable.
 
-No theorem covers this pass yet, so certificates read the declarations as the
-source has them. They then have no theorem for a function that the pass
-changes. See `docs/decisions/2026-12-31-go-pointer-receivers.md`.
+`Proof/PointerPass.lean` checks the result of this pass for a subset of
+programs. For that subset the certificate relates the store interpreter on
+the original declarations to the printed functions. See `docs/decisions/2026-12-31-go-pointer-receivers.md`.
 -/
 namespace tolean.Go.Pointers
 
@@ -450,6 +450,17 @@ def func (info : Info) : Decl → Option (Decl × Bool)
 def signatureHasStar : Decl → Bool
   | .func _ recv _ params results _ =>
     fieldsHaveStar (recv.getD []) || fieldsHaveStar params || fieldsHaveStar (results.getD [])
+  | .gen _ => false
+
+/-- Look for a pointer signature or a local that starts with a struct address.
+The certificate command uses this test to decide whether to check the pass.
+A constructor has a pointer signature, so we need no constructor table. -/
+def usesPointers : Decl → Bool
+  | d@(.func _ _ _ _ _ body) =>
+    let empty : Info := {
+      methods := [], makers := [], refused := [], arity := [],
+      types := [], returned := [], methodReturned := [], structTypes := [] }
+    signatureHasStar d || !(pointersOf empty body).isEmpty
   | .gen _ => false
 
 def nameOf : Decl → String

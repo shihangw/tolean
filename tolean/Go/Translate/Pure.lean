@@ -173,9 +173,9 @@ def leanKeywords : List String :=
 
 /-- Names that the output of this part may not bind. They are the names that
 would need quotes, the Lean names that the output uses, and Go's predeclared
-names, whose meaning a local would change. For a name that `quotedOK` does not
-accept either, this part refuses the function, and the older string
-translation writes it. -/
+names, whose meaning a local would change. `bindOK` accepts some of them. For
+the others this part refuses the function, and the older string translation
+writes it. -/
 def takenNames : List String :=
   leanKeywords ++ IR.leanNames.map (·.1) ++
     ["tolean", "true", "false", "int", "int64", "bool", "string", "nil", "_", "init"]
@@ -186,11 +186,18 @@ def quotedOK (name : String) : Bool :=
   (tolean.IR.leanReserved.contains name || tolean.IR.leanImported.contains name) &&
     !["_root_", "Type", "Prop", "Sort"].contains name
 
+/-- Names that only the output of the string translation uses for itself. Here
+they are names like any other. -/
+def freeHere : List String := ["this", "rest"]
+
 def nameOK (name : String) : Bool := !takenNames.contains name
 
 /-- A name that a function, a struct type, a field, a parameter or a local may
-have: one that `nameOK` accepts, or a keyword that the printer quotes. -/
-def bindOK (name : String) : Bool := nameOK name || quotedOK name
+have: one that `nameOK` accepts, a keyword that the printer quotes, or one of
+`freeHere`. -/
+def bindOK (name : String) : Bool := nameOK name || quotedOK name || freeHere.contains name
+
+def fieldOK (name : String) : Bool := bindOK name && !tolean.IR.structureNames.contains name
 
 /-- The type of the subset that a predeclared type name names. -/
 def basicType : String → Option Ty
@@ -257,7 +264,7 @@ def fieldTys (ctx : Ctx) (nested : String → Bool) :
   | [] => some []
   | (f, te) :: fs => do
     let t ← fieldTy ctx nested te
-    if bindOK f then return (f, t) :: (← fieldTys ctx nested fs) else none
+    if fieldOK f then return (f, t) :: (← fieldTys ctx nested fs) else none
 
 /-- `structTys` for a struct type that nests at most `depth` struct types,
 itself included. A type that holds itself has no such depth. -/
@@ -648,6 +655,22 @@ def fillKeyed (zero : Ty → IR.Expr) : List (String × Ty) → List String → 
     else ((f, zero t) :: ·) <$> fillKeyed zero tys (k :: ks) (c :: cs)
   | _, _, _ => none
 
+/-- The elements `cs` of a keyed struct literal with the keys `ks`, in the order of the
+fields `tys`. -/
+def inFieldOrder (tys : List (String × Ty)) (ks : List String) (cs : List (IR.Expr × Ty)) :
+    List (String × IR.Expr × Ty) :=
+  tys.filterMap fun (f, _) => ((ks.zip cs).lookup f).map (f, ·)
+
+/-- The elements of a keyed struct literal in the order of the fields. When an element has
+a check, they keep the order of the source, which is the order of the checks. -/
+def orderKeyed (tys : List (String × Ty)) (ks : List String) (cs : List (IR.Expr × Ty)) :
+    List String × List (IR.Expr × Ty) :=
+  if ks.length == cs.length && decide ks.Nodup && ks.all (tys.map (·.1)).contains &&
+      (divisors.divisorsList (cs.map (·.1))).isEmpty then
+    let ps := inFieldOrder tys ks cs
+    (ps.map (·.1), ps.map (·.2))
+  else (ks, cs)
+
 /-- The object of `c.f` needs parentheses unless it is a name. -/
 def fieldWrap : IR.Expr → Bool
   | .var _ => false
@@ -842,18 +865,20 @@ def translateExpr (ctx : Ctx) (env : Env) : Nat → Expr → TM (IR.Expr × Ty)
       let some ft := tys.lookup f | reject sp s!"'{name}' has no field '{f}'"
       pure (.field c (fieldWrap c) f, ft)
     -- `S{…}`: a struct literal with no elements, with every field in order,
-    -- or with a key for every field in order.
+    -- or with keys.
     | .composite sp (some (.ident _ name)) elts => do
       let some tys := structTys ctx name | reject sp s!"'{name}' is not a struct type of the subset"
       let ref : DeclRef := ⟨"", name⟩
       if elts.isEmpty then pure (elemZero ctx (.strct name), .strct name)
       else if elts.any (Eval.keyName? · |>.isSome) && !keysInOrder elts (tys.map (·.1)) then do
-        -- Keys that leave out fields: the others get their zero values.
+        -- Keys that leave out fields, whose values are zero, or that come in
+        -- another order.
         let some keys := elts.mapM Eval.keyName?
           | reject sp "a struct literal must key all its elements or none"
         let codes ← translateArgs ctx env fuel (elts.map Eval.elemValue)
+        let (keys, codes) := orderKeyed tys keys codes
         let some fl := fillKeyed (zeroAt ctx (Eval.structDepth - 1)) tys keys codes
-          | reject sp "a keyed struct literal must name fields once, in the order of the fields, with values that fit"
+          | reject sp "a keyed struct literal must name fields once, with values that fit, and in the order of the fields when a value can panic"
         pure (.struct fl ref [], .strct name)
       else
         unless keysInOrder elts (tys.map (·.1)) do
@@ -979,6 +1004,30 @@ def blockStatements : Stmt → List Stmt
 def elseStatements : Option Stmt → List Stmt
   | some e => blockStatements e
   | none => []
+
+mutual
+
+/-- Keep range loops on their existing translation path. The bound proof now
+allows a field update in a counted loop. Admitting the same update in a
+range loop can change its printed result type because the index operation
+on the proved path can panic. Only the forms in `countedBodySafe` matter. -/
+private def writesField : Stmt → Bool
+  | .assign _ "=" [.selector ..] [_] => true
+  | .block _ ss => writesFields ss
+  | .ifStmt _ none _ t none => writesField t
+  | .ifStmt _ none _ t (some e) => writesField t || writesField e
+  | .switchStmt _ none _ _ cs => clausesWriteField cs
+  | _ => false
+
+private def writesFields : List Stmt → Bool
+  | [] => false
+  | s :: ss => writesField s || writesFields ss
+
+private def clausesWriteField : List CaseClause → Bool
+  | [] => false
+  | .mk _ _ ss :: cs => writesFields ss || clausesWriteField cs
+
+end
 
 mutual
 
@@ -1336,6 +1385,7 @@ def translateStmts (ctx : Ctx) (env : Env) (tail : Tail) : Nat → List Stmt →
       if x == "_" || x == s then reject sp "the element of a range loop needs its own name"
       unless Eval.countedBodySafe [x, s] (.block bsp ss) do
         reject sp "a range body must not change its element or the slice, or contain another loop"
+      if writesFields ss then reject sp "field assignments in a range loop use the other translation"
       let some l := env.lookup s | reject sp "the subset ranges only over a local slice"
       let .slice t := l.type | reject sp "the subset ranges only over a local slice"
       let inner ← declare env sp x t
@@ -1355,6 +1405,7 @@ def translateStmts (ctx : Ctx) (env : Env) (tail : Tail) : Nat → List Stmt →
         reject sp "the index and the element of a range loop need their own names"
       unless Eval.countedBodySafe [i, s] (.block bsp (b :: body)) do
         reject sp "a range body must not change its index or the slice, or contain another loop"
+      if writesFields (b :: body) then reject sp "field assignments in a range loop use the other translation"
       let some l := env.lookup s | reject sp "the subset ranges only over a local slice"
       let .slice _ := l.type | reject sp "the subset ranges only over a local slice"
       let ss := Stmt.assign bsp ":=" [.ident xsp x] [.index sp (.ident ssp s) (.ident isp i)] ::
@@ -1377,6 +1428,7 @@ def translateStmts (ctx : Ctx) (env : Env) (tail : Tail) : Nat → List Stmt →
         reject sp "the element of a range loop needs its own name"
       unless Eval.countedBodySafe (x :: Eval.Expr.idents e) (.block bsp ss) do
         reject sp "a range body must not change its element or what the range expression reads, or contain another loop"
+      if writesFields ss then reject sp "field assignments in a range loop use the other translation"
       let (c, te) ← translateExpr ctx env exprFuel e
       let .slice t := te | reject sp "the subset ranges only over a slice"
       if isUpTo c then reject sp "the range expression must be a slice"
@@ -1395,6 +1447,7 @@ def translateStmts (ctx : Ctx) (env : Env) (tail : Tail) : Nat → List Stmt →
       if i == "_" || i == s then reject sp "the index of a range loop needs its own name"
       unless Eval.countedBodySafe [i, s] (.block bsp ss) do
         reject sp "a range body must not change its index or the slice, or contain another loop"
+      if writesFields ss then reject sp "field assignments in a range loop use the other translation"
       let some l := env.lookup s | reject sp "the subset ranges only over a local slice"
       let .slice _ := l.type | reject sp "the subset ranges only over a local slice"
       let inner ← declare env sp i .int

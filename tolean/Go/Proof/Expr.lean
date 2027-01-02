@@ -1535,7 +1535,7 @@ fields: each named field has its element's value, and the others their zero
 value. -/
 theorem structLit_keyed (p : Eval.Ordered) (fields : List (String × Expr)) (elts : List Expr)
     (vs : List Val) {keys : List String} (hks : elts.mapM Eval.keyName? = some keys)
-    (hnd : keys.Nodup) (hsub : keys.Sublist (fields.map (·.1))) :
+    (hnd : keys.Nodup) (hsub : ∀ k ∈ keys, k ∈ fields.map (·.1)) :
     Eval.structLit p fields elts vs = Val.strct <$> fields.mapM (fun x =>
       match (keys.zip vs).lookup x.1 with
       | some v => some (x.1, v)
@@ -1544,7 +1544,7 @@ theorem structLit_keyed (p : Eval.Ordered) (fields : List (String × Expr)) (elt
   have hin : keys.all (fields.lookup · |>.isSome) = true := by
     rw [List.all_eq_true]
     intro k hk'
-    obtain ⟨⟨f, t⟩, hf, rfl⟩ := List.mem_map.mp (hsub.subset hk')
+    obtain ⟨⟨f, t⟩, hf, rfl⟩ := List.mem_map.mp (hsub k hk')
     exact List.lookup_isSome_iff.mpr ⟨(f, t), hf, by simp⟩
   simp only [mapM_keys_all hks, hks, ↓reduceIte]
   simp [hnd, hin]
@@ -1669,6 +1669,169 @@ theorem fillKeyed_sound {ctx : Ctx} {ρ : Eval.Env} {nested : String → Bool} :
             rfl
     · simp at ht
 termination_by fields => fields.length
+
+theorem lookup_inFieldOrder {ks : List String} {cs : List (IR.Expr × Ty)} {f : String} :
+    ∀ {tys : List (String × Ty)}, f ∈ tys.map (·.1) →
+      (inFieldOrder tys ks cs).lookup f = (ks.zip cs).lookup f
+  | (g, t) :: tys, h => by
+    unfold inFieldOrder
+    by_cases e : f = g
+    · subst e
+      cases hl : (ks.zip cs).lookup f with
+      | some c => simp [hl]
+      | none =>
+        simp only [List.filterMap_cons, hl, Option.map_none]
+        rw [List.lookup_eq_none_iff]
+        intro r hr
+        obtain ⟨⟨g', _⟩, _, hg⟩ := List.mem_filterMap.mp hr
+        cases hl' : (ks.zip cs).lookup g' with
+        | none => simp [hl'] at hg
+        | some c =>
+          simp only [hl', Option.map_some, Option.some.injEq] at hg
+          subst hg
+          refine bne_iff_ne.mpr ?_
+          rintro rfl
+          simp [hl] at hl'
+    · have h' : f ∈ tys.map (·.1) := by simpa [e] using h
+      have ih := lookup_inFieldOrder (ks := ks) (cs := cs) h'
+      unfold inFieldOrder at ih
+      cases hl : (ks.zip cs).lookup g with
+      | some c => simp [hl, List.lookup_cons, beq_eq_false_iff_ne.mpr e, ih]
+      | none => simp [hl, ih]
+
+theorem lookup_evalList {fs : Funcs} {fuel : Nat} {ρ : Eval.Env} {f : String} :
+    ∀ {ps : List (String × IR.Expr × Ty)} {vs : List Val},
+      IR.Expr.evalList fs fuel ρ (ps.map (·.2.1)) = some vs →
+      ((ps.map (·.1)).zip vs).lookup f = (ps.lookup f).bind fun c => IR.Expr.eval fs fuel ρ c.1
+  | [], _, _ => by simp
+  | (k, c) :: ps, vs, h => by
+    simp only [List.map_cons, IR.Expr.evalList, Option.bind_eq_bind] at h
+    cases hc : IR.Expr.eval fs fuel ρ c.1 with
+    | none => simp [hc] at h
+    | some v =>
+    cases hr : IR.Expr.evalList fs fuel ρ (ps.map (·.2.1)) with
+    | none => simp [hc, hr] at h
+    | some ws =>
+      simp only [hc, hr, Option.bind_some, pure, Option.some.injEq] at h
+      subst h
+      have ih := lookup_evalList (f := f) hr
+      by_cases e : f = k
+      · subst e; simp [hc]
+      · simp [List.lookup_cons, beq_eq_false_iff_ne.mpr e, ih]
+
+theorem evalList_all {fs : Funcs} {fuel : Nat} {ρ : Eval.Env} : ∀ {es : List IR.Expr},
+    (∀ e ∈ es, (IR.Expr.eval fs fuel ρ e).isSome) → ∃ vs, IR.Expr.evalList fs fuel ρ es = some vs
+  | [], _ => ⟨[], by simp [IR.Expr.evalList]⟩
+  | e :: es, h => by
+    obtain ⟨v, hv⟩ := Option.isSome_iff_exists.mp (h e (by simp))
+    obtain ⟨vs, hvs⟩ := evalList_all fun e he => h e (List.mem_cons_of_mem _ he)
+    exact ⟨v :: vs, by simp [IR.Expr.evalList, hv, hvs]⟩
+
+theorem evalList_some {fs : Funcs} {fuel : Nat} {ρ : Eval.Env} : ∀ {es : List IR.Expr} {vs : List Val},
+    IR.Expr.evalList fs fuel ρ es = some vs → ∀ e ∈ es, (IR.Expr.eval fs fuel ρ e).isSome
+  | [], _, _ => by simp
+  | e :: es, vs, h => by
+    simp only [IR.Expr.evalList, Option.bind_eq_bind] at h
+    cases hc : IR.Expr.eval fs fuel ρ e with
+    | none => simp [hc] at h
+    | some v =>
+    cases hr : IR.Expr.evalList fs fuel ρ es with
+    | none => simp [hc, hr] at h
+    | some ws =>
+      intro e' he'
+      rcases List.mem_cons.mp he' with rfl | he'
+      · simp [hc]
+      · exact evalList_some hr e' he'
+
+theorem lookup_mem {β : Type} {k : String} {c : β} : ∀ {as : List (String × β)}, (as.map (·.1)).Nodup →
+    (k, c) ∈ as → as.lookup k = some c
+  | (y, b) :: as, hn, hm => by
+    simp only [List.map_cons, List.nodup_cons] at hn
+    rcases List.mem_cons.mp hm with h | h
+    · cases h; simp
+    · have : k ≠ y := by rintro rfl; exact hn.1 (List.mem_map.mpr ⟨_, h, rfl⟩)
+      simp [List.lookup_cons, beq_eq_false_iff_ne.mpr this, lookup_mem hn.2 h]
+
+/-- The elements of a keyed struct literal have the same values in the order of the fields. -/
+theorem inFieldOrder_sound {fs : Funcs} {fuel : Nat} {ρ : Eval.Env} {tys : List (String × Ty)}
+    {ks : List String} {cs : List (IR.Expr × Ty)} {ws : List Val} (hl : ks.length = cs.length)
+    (hn : ks.Nodup) (hin : ∀ k ∈ ks, k ∈ tys.map (·.1))
+    (hw : IR.Expr.evalList fs fuel ρ ((inFieldOrder tys ks cs).map (·.2.1)) = some ws) :
+    ∃ vs, IR.Expr.evalList fs fuel ρ (cs.map (·.1)) = some vs ∧
+      ∀ f ∈ tys.map (·.1), (((inFieldOrder tys ks cs).map (·.1)).zip ws).lookup f = (ks.zip vs).lookup f := by
+  have h2 : (ks.zip cs).map (·.2.1) = cs.map (·.1) := by
+    rw [show (fun x : String × IR.Expr × Ty => x.2.1) = (·.1) ∘ (·.2) from rfl, ← List.map_map,
+      List.map_snd_zip (by omega)]
+  have h1 : (ks.zip cs).map (·.1) = ks := List.map_fst_zip (by omega)
+  obtain ⟨vs, hvs⟩ : ∃ vs, IR.Expr.evalList fs fuel ρ (cs.map (·.1)) = some vs := by
+    refine evalList_all fun e he => ?_
+    rw [← h2] at he
+    obtain ⟨⟨k, c⟩, hm, rfl⟩ := List.mem_map.mp he
+    refine evalList_some hw _ (List.mem_map.mpr ⟨(k, c), ?_, rfl⟩)
+    have hk := hin k (List.of_mem_zip hm).1
+    obtain ⟨⟨f, t⟩, hf, rfl⟩ := List.mem_map.mp hk
+    refine List.mem_filterMap.mpr ⟨(f, t), hf, ?_⟩
+    have := lookup_mem (by rw [h1]; exact hn) hm
+    simp [this]
+  refine ⟨vs, hvs, fun f hf => ?_⟩
+  rw [lookup_evalList hw, lookup_inFieldOrder hf]
+  have := lookup_evalList (f := f) (ps := ks.zip cs) (by rw [h2]; exact hvs)
+  rw [h1] at this
+  exact this.symm
+theorem mem_lookup {β : Type} {k : String} {c : β} : ∀ {as : List (String × β)}, as.lookup k = some c →
+    (k, c) ∈ as
+  | (y, b) :: as, h => by
+    by_cases e : k = y
+    · subst e; simp at h; simp [h]
+    · simp only [List.lookup_cons, beq_eq_false_iff_ne.mpr e] at h
+      exact List.mem_cons_of_mem _ (mem_lookup h)
+
+theorem divisorsList_nil : ∀ {es : List IR.Expr}, (∀ e ∈ es, divisors e = []) → divisors.divisorsList es = []
+  | [], _ => by simp [divisors.divisorsList]
+  | e :: es, h => by
+    simp [divisors.divisorsList, h e (by simp), divisorsList_nil fun e he => h e (List.mem_cons_of_mem _ he)]
+
+theorem divisorsList_mem : ∀ {es : List IR.Expr}, divisors.divisorsList es = [] → ∀ e ∈ es, divisors e = []
+  | e :: es, h, e', he => by
+    simp only [divisors.divisorsList, List.append_eq_nil_iff] at h
+    rcases List.mem_cons.mp he with rfl | he
+    · exact h.1
+    · exact divisorsList_mem h.2 e' he
+
+/-- The elements that `orderKeyed` gives have the values of the source, by name, and
+the same checks. -/
+theorem orderKeyed_sound {tys : List (String × Ty)} {ks ks' : List String}
+    {cs cs' : List (IR.Expr × Ty)} {ws : List Val} (ho : orderKeyed tys ks cs = (ks', cs'))
+    (hw : IR.Expr.evalList fs fuel ρ (cs'.map (·.1)) = some ws)
+    (hd' : ks'.Nodup) (hs : ∀ k ∈ ks', k ∈ tys.map (·.1)) :
+    ∃ vs, IR.Expr.evalList fs fuel ρ (cs.map (·.1)) = some vs ∧ ks.Nodup ∧ (∀ k ∈ ks, k ∈ tys.map (·.1)) ∧
+      (∀ f ∈ tys.map (·.1), (ks'.zip ws).lookup f = (ks.zip vs).lookup f) ∧
+      divisors.divisorsList (cs'.map (·.1)) = divisors.divisorsList (cs.map (·.1)) := by
+  unfold orderKeyed at ho
+  split at ho
+  · next h =>
+    simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq, List.all_eq_true, List.contains_iff_mem,
+      List.isEmpty_iff] at h
+    obtain ⟨⟨⟨hl, hn⟩, hin⟩, hz⟩ := h
+    simp only [Prod.mk.injEq] at ho
+    obtain ⟨rfl, rfl⟩ := ho
+    rw [List.map_map] at hw
+    obtain ⟨vs, hvs, h⟩ := inFieldOrder_sound hl hn hin hw
+    refine ⟨vs, hvs, hn, hin, h, ?_⟩
+    rw [hz]
+    refine divisorsList_nil fun e he => ?_
+    obtain ⟨c, hc, rfl⟩ := List.mem_map.mp he
+    obtain ⟨⟨k, c'⟩, hm, rfl⟩ := List.mem_map.mp hc
+    obtain ⟨⟨f, t⟩, _, hf⟩ := List.mem_filterMap.mp hm
+    cases hq : (ks.zip cs).lookup f with
+    | none => simp [hq] at hf
+    | some c =>
+      simp only [hq, Option.map_some, Option.some.injEq, Prod.mk.injEq] at hf
+      obtain ⟨rfl, rfl⟩ := hf
+      exact divisorsList_mem hz _ (List.mem_map.mpr ⟨c, (List.of_mem_zip (mem_lookup hq)).2, rfl⟩)
+  · simp only [Prod.mk.injEq] at ho
+    obtain ⟨rfl, rfl⟩ := ho
+    exact ⟨ws, hw, hd', hs, fun _ _ => rfl, rfl⟩
 
 variable (p : Eval.Ordered) (fs) (fuel)
 
@@ -2306,8 +2469,10 @@ theorem expr_sound_aux {ctx : Ctx} (hp : ctx.program = p.toProgram) (hc : CallsA
               simp only [hks] at h
               tm_simp at h
               obtain ⟨codes, hcodes, h⟩ := h
+              obtain ⟨keys', codes', hok⟩ : ∃ ks cs, orderKeyed tys keys codes = (ks, cs) := ⟨_, _, rfl⟩
+              simp only [hok] at h
               rw [show Eval.structDepth - 1 = 63 from rfl] at h
-              cases hfk : fillKeyed (zeroAt ctx 63) tys keys codes with
+              cases hfk : fillKeyed (zeroAt ctx 63) tys keys' codes' with
               | none => simp [hfk, reject, throw, throwThe, MonadExceptOf.throw] at h
               | some fl =>
               simp only [hfk, pure_ok, Prod.mk.injEq] at h
@@ -2318,18 +2483,21 @@ theorem expr_sound_aux {ctx : Ctx} (hp : ctx.program = p.toProgram) (hc : CallsA
               | some ws =>
               simp [hws] at hv
               subst hv
-              obtain ⟨vs, hvs, hd, hsub, hm⟩ := fillKeyed_sound hft hnd hfk hws
+              obtain ⟨vs', hvs', hd', hsub, hm⟩ := fillKeyed_sound hft hnd hfk hws
+              obtain ⟨vs, hvs, hkn, hin, hlk, hde⟩ := orderKeyed_sound hok hvs' (hsub.nodup hnd)
+                (by rw [hnames]; exact fun k hk => hsub.subset hk)
+              have hd := hd'.trans hde
               obtain ⟨ds, hds, hint, hargs⟩ := iha env _ codes hcodes ρs ρo vs ha hs hvs
               refine ⟨ds, by simpa [divisors, hd] using hds, by simpa [divisors, hd] using hint, ?_⟩
-              have hkn : keys.Nodup := hsub.nodup hnd
-              have hm' := hm (fun f => (keys.zip vs).lookup f) (fun _ _ => rfl)
+              have hm' := hm (fun f => (keys.zip vs).lookup f)
+                (fun f hf => (hlk f (by rw [hnames]; exact hf)).symm)
               rw [hp] at hm'
               rw [Eval.eval]
               simp only [hfl]
               rw [evalElems_eq, hargs]
               have := outcome_then (da := ds) (db := []) (a := vs) (w := Val.strct ws)
                 (g := fun us => Res.lift (Eval.structLit p fields elts us))
-                (by simp [Res.lift, structLit_keyed p fields elts vs hks hkn hsub, hm', outcome_nil])
+                (by simp [Res.lift, structLit_keyed p fields elts vs hks hkn (by rw [← hnames]; exact hin), hm', outcome_nil])
               simpa using this
             simp only [hpart, Bool.false_eq_true, ↓reduceIte] at h
             tm_simp at h
