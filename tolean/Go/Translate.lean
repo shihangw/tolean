@@ -1,3 +1,4 @@
+import Lean.Data.Name
 import tolean.Go.Syntax.Names
 import tolean.Go.Syntax.Parser
 import tolean.Go.Translate.ModelNames
