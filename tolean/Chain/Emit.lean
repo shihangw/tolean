@@ -65,13 +65,26 @@ def markClassElaboration (m : FileManifest) : FileManifest :=
       [("parser", "class-elaboration"), ("class-elaboration", "translator")]
     classElaboration := true }
 
+/-- What the translation in `lean` assumes, from its comment lines. -/
+def assumptions (lean : String) : List String :=
+  (lean.splitOn "\n").filterMap fun line =>
+    if line.startsWith "-- tolean: assumes " then some (line.drop "-- tolean: ".length).toString
+    else none
+
 /-- The manifest of a translation whose output is `outputText`. -/
 def fileManifest (language : String) (target : Option String) (sources : List String)
     (output outputText module : String) (classElaboration : Bool := false) :
     IO FileManifest := do
   let (nodes, edges) := languageChain language
+  -- `chain trust` then lists what the Go translation assumes. A TypeScript
+  -- translation names its assumptions in the certificate instead.
+  let assumed : List Node := if language != "go" then [] else
+    (assumptions outputText).zipIdx.map fun (note, i) =>
+      { id := s!"assumption:{i + 1}", kind := "assumption", status := .trusted, label := note }
   let m : FileManifest := { tolean := version, language, target, sources := ← sources.mapM fileRef
-                            output := textRef output outputText, module, nodes, edges }
+                            output := textRef output outputText, module
+                            nodes := nodes ++ assumed
+                            edges := edges ++ assumed.map fun n => (n.id, "output") }
   return if classElaboration then markClassElaboration m else m
 
 /-- A manifest as the text of its file. -/

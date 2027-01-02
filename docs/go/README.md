@@ -87,6 +87,51 @@ function that can hand its value on. A `main` that only prints an element
 through a reached function is fine. A variable that the proved path passes
 as a parameter follows its own rules, given below.
 
+Go also computes every variable that no root reaches, including `var _ = …`,
+and runs every `init` function, before any root can run. The output leaves
+them out. Tolean looks at this code by its form alone. It does not follow
+values, calls or loops.
+
+Tolean refuses the package only when an `init` function calls `panic`,
+`os.Exit` or `log.Fatal` as a statement that is certainly reached: at the top
+level of its body, after only statements of the silent kind. Even then, it
+only warns if Go can leave the file out of a build: a file with a `//go:build`
+or `+build` line, with a name that starts with `_` or `.`, ends in `_test.go`
+or names a system or an architecture, such as `x_windows.go`, or with
+`import "C"`. Tolean does not evaluate the constraint. The rule above for
+reached variables still applies: code that can change one of them is refused.
+
+Tolean is silent about these forms, which cannot fail:
+
+- literals, constants and reads of variables
+- composite literals of such forms, with map keys of a basic or pointer type,
+  and arrays and structs of at most 64 MiB
+- function literals that are not called, and method expressions of the
+  package's types
+- conversions between basic types, and `(*T)(nil)`
+- `make` with constant sizes below 2²⁴ and `new` of a type, for at most
+  64 MiB of elements, and `len`, `cap` and `append`
+- operators that cannot panic: division and shifts by a suitable constant, and
+  `==` with a constant or `nil`
+- `errors.New`, `fmt.Errorf` and `fmt.Sprint` of literals and `errors.New`
+  calls, and the other library calls that Tolean can leave out elsewhere
+- `regexp.MustCompile` of a constant pattern with only plain characters,
+  simple classes, groups, `?*+|^$` and escaped punctuation
+- in an `init` function: assignments to variables, and `if` and `else`
+
+These forms assume that there is enough memory. For everything else, Tolean
+translates the package and prints a warning: it assumes that this part of
+initialization finishes normally. This covers every loop, every index, every
+write into a map and every call of a function of the package, so a table that
+a loop fills and registration through a function give a warning. So does
+`fmt.Errorf` of an error variable, as in `fmt.Errorf("%w", ErrNotFound)`.
+The output has each assumption in a comment after its first line, and the chain manifest has it as
+a trusted node of kind `assumption`, so `tolean chain trust` lists it. One
+comment gives up to five places of a variable or `init` function.
+
+The check does not look into imported packages. In a project, each package
+that Tolean translates gets this check.
+
 A struct can embed another struct. The embedded field has the name of its
 type, so `Dot{Point: Point{X: 1}}` sets it, and `d.X` reads the promoted field
 as `d.Point.X`. Promoted methods are not supported. An interface parameter can

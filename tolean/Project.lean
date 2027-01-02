@@ -374,6 +374,7 @@ def unitWrites (u : Job) (read : String → Except String String) (result : Exce
   let m := { m with sources := m.sources ++ configInputs.map fun (path, text) => Chain.textRef path text }
   let manifest (m : Chain.FileManifest) : Write := .file (t.output ++ ".chain.json") (Chain.manifestText m)
   if let .go s files := u then
+    for note in Chain.assumptions t.lean do IO.eprintln s!"warning: tolean {note}"
     unless bool s "certify" false do return [.file t.output t.lean, manifest m]
     -- As for TypeScript, `certify` makes a package with no function that can
     -- have a theorem an error. The Go parser is a `partial def`, so the

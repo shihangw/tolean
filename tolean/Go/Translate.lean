@@ -3680,6 +3680,448 @@ def sharersOf (pkg : Pkg) (v : String) : List String := Id.run do
     if found.length == before then break
   return found
 
+/-! ## Package initialization
+
+Go computes every package-level variable and runs the `init` functions before
+any other function runs (Go specification, "Package initialization"). The
+output writes only what the roots reach. `checkInitialization` looks at the
+rest, by its form alone: it follows no values, calls or loops.
+
+* It refuses `panic`, `os.Exit` or `log.Fatal` as a statement that an `init`
+  function certainly reaches, in a file that Go cannot leave out of a build.
+* It is silent about a list of forms that cannot fail.
+* For everything else it notes the assumption that it finishes normally.
+
+The checks above already refuse code that can change a variable that the
+roots read. -/
+
+/-- Where code may fail, and what it does there. -/
+private abbrev Doubts := List (Span × String)
+
+/-- The names that the body being checked declares. -/
+private abbrev InitM := ReaderT (List String) TM
+
+/-- The statements directly in `s`, and its expressions. -/
+private def parts : Stmt → List Stmt × List Expr
+  | .block _ ss => (ss, [])
+  | .expr _ e | .deferStmt _ e => ([], [e])
+  | .assign _ _ l r => ([], l ++ r)
+  | .incDec _ _ e => ([], [e])
+  | .decl _ (.mk _ _ specs) => ([], specs.flatMap fun
+    | .value _ _ _ vs => vs
+    | _ => [])
+  | .ret _ es => ([], es)
+  | .brk _ | .cont _ => ([], [])
+  | .ifStmt _ i c b e => (i.toList ++ [b] ++ e.toList, [c])
+  | .forStmt _ i c p b => (i.toList ++ p.toList ++ [b], c.toList)
+  | .range _ _ k v x b => ([b], k.toList ++ v.toList ++ [x])
+  | .switchStmt _ i t _ cs =>
+    (i.toList ++ cs.flatMap (fun (.mk _ _ b) => b), t.toList ++ cs.flatMap fun (.mk _ es _) => es.getD [])
+  | .typeSwitch _ i g _ cs => (i.toList ++ [g] ++ cs.flatMap (fun (.mk _ _ b) => b), [])
+
+private def children : Expr → List Expr
+  | .composite _ _ es => es
+  | .keyValue _ k v => [k, v]
+  | .paren _ a | .selector _ a _ | .star _ a | .unary _ _ a | .typeAssert _ a _ => [a]
+  | .index _ a b | .binary _ _ a b => [a, b]
+  | .sliceExpr _ a l h => a :: l.toList ++ h.toList
+  | .call _ f es _ => f :: es
+  | _ => []
+
+/-- `e` and every expression in it. -/
+private partial def within (e : Expr) : List Expr := e :: (children e).flatMap within
+
+/-- `s` and every statement in it, also in function literals. -/
+private partial def statements (s : Stmt) : List Stmt :=
+  let (ss, es) := parts s
+  s :: (ss ++ (es.flatMap within).filterMap fun
+    | .funcLit _ _ body => some body
+    | _ => none).flatMap statements
+
+private def identName (e : Expr) : Option String :=
+  match unparen e with
+  | .ident _ n => some n
+  | _ => none
+
+/-- The names that a statement declares. -/
+private def declares : Stmt → List String
+  | .assign _ ":=" l _ => l.filterMap identName
+  | .range _ (some ":=") k v _ _ => (k.toList ++ v.toList).filterMap identName
+  | .decl _ (.mk _ _ specs) => specs.flatMap fun
+    | .value _ names _ _ => names
+    | .type _ name _ _ => [name]
+    | _ => []
+  | _ => []
+
+/-- Whether `n` means what Go declares it to mean outside every package. -/
+private def isPredeclared (n : String) : InitM Bool := do
+  let pkg := (← getThe TState).pkg
+  return !(← read).contains n && !pkg.funcs.any (·.name == n) && !pkg.values.any (·.name == n) &&
+    !pkg.types.any (·.name == n)
+
+/-- The import path of `e`, when it names a package here. -/
+private def importPath (e : Expr) : InitM (Option String) := do
+  let .ident _ n := e | return none
+  unless ← isPredeclared n do return none
+  let st ← getThe TState
+  return ((st.pkg.imports.lookup st.file).getD []).lookup n
+
+/-- The type behind the names that the package declares. A name that the body
+declares stays as it is, and counts as unknown. -/
+private partial def underlyingExpr (t : Expr) (fuel : Nat := 32) : InitM Expr := do
+  match t with
+  | .paren _ a => underlyingExpr a fuel
+  | .ident _ n =>
+    if (← read).contains n || fuel == 0 then return t
+    let some td := (← getThe TState).pkg.types.find? (·.name == n) | return t
+    underlyingExpr td.type (fuel - 1)
+  | _ => return t
+
+private def isBasicType (t : Expr) : InitM Bool := do
+  let .ident _ n ← underlyingExpr t | return false
+  return ["int", "int8", "int16", "int32", "int64", "uint", "uint8", "uint16", "uint32", "uint64",
+    "uintptr", "byte", "rune", "float32", "float64", "complex64", "complex128", "bool",
+    "string"].contains n && (← isPredeclared n)
+
+/-- A map key of such a type can always be hashed. -/
+private def isPlainKey (t : Expr) : InitM Bool := do
+  if (← underlyingExpr t) matches .star .. then return true
+  isBasicType t
+
+private partial def isType (e : Expr) : InitM Bool := do
+  match e with
+  | .sliceType .. | .arrayType .. | .mapType .. | .structType .. | .funcType .. | .interfaceType .. =>
+    return true
+  -- `*pkg.X` can read through a variable of another package.
+  | .star _ (.selector ..) => return false
+  | .star _ a | .paren _ a => isType a
+  | .selector _ q _ => return (← importPath q).isSome
+  | .ident _ n =>
+    if (← getThe TState).pkg.types.any (·.name == n) then return true
+    isBasicType e <||> pure (n == "error" || n == "any")
+  | _ => return false
+
+private def smallConstant (e : Expr) : InitM Bool := do
+  return (← constantInt e : Option Int).any fun k => 0 ≤ k && k < 2 ^ 24
+
+/-- A constant or `nil`, which any value can be compared with. -/
+private def isConstantOperand (e : Expr) : InitM Bool := do
+  match unparen e with
+  | .lit .. => return true
+  | .ident _ n =>
+    if ["nil", "true", "false"].contains n then isPredeclared n
+    else return !(← read).contains n && (← getThe TState).goConsts.any (·.1 == n)
+  | _ => return false
+
+private def isNewError (e : Expr) : InitM Bool := do
+  let .call _ (.selector _ q "New") [.lit _ .string _] _ := unparen e | return false
+  return (← importPath q) == some "errors"
+
+/-- A value that formatting prints without a method of this package. -/
+private def isPrintable (e : Expr) : InitM Bool := do
+  return (unparen e matches .lit ..) || (← isNewError e)
+
+/-- A pattern of plain characters, simple classes, groups, `?*+|^$` and
+escaped punctuation, which `regexp.MustCompile` and `MustCompilePOSIX` both
+accept. `open_` counts the groups, and `atom` says that a repetition can
+follow. -/
+private partial def simplePattern (open_ : Nat) (atom : Bool) : List Char → Bool
+  | [] => open_ == 0
+  | '(' :: r => simplePattern (open_ + 1) false r
+  | ')' :: r => open_ != 0 && simplePattern (open_ - 1) true r
+  | '[' :: r =>
+    let rec items (any : Bool) : List Char → Bool
+      | ']' :: after => any && simplePattern open_ true after
+      | lo :: '-' :: hi :: after =>
+        !"[]\\-".contains lo && !"[]\\-".contains hi && lo ≤ hi && items true after
+      | c :: after => !"[]\\-".contains c && items true after
+      | [] => false
+    items false (if r.head? == some '^' then r.tail else r)
+  | '\\' :: c :: r => c.val < 128 && !c.isAlphanum && simplePattern open_ true r
+  | c :: r =>
+    if "?*+".contains c then atom && simplePattern open_ false r
+    else if "|^$".contains c then simplePattern open_ false r
+    else !"\\]{}".contains c && simplePattern open_ true r
+
+/-- An upper bound on the bytes of a value of the type `t`, where there is a
+simple one. A type of another package counts as a large struct. -/
+private partial def sizeBound (t : Expr) (fuel : Nat := 16) : InitM (Option Nat) := do
+  let fuel + 1 := fuel | return none
+  match t with
+  | .paren _ a => sizeBound a fuel
+  | .star .. | .sliceType .. | .mapType .. | .funcType .. | .interfaceType .. => return some 24
+  | .selector .. => return some 1024
+  | .arrayType _ n element =>
+    let some k ← (constantInt n : TM _) | return none
+    return (← sizeBound element fuel).map (k.toNat * ·)
+  | .structType _ fields =>
+    let sizes ← (structFieldNames fields).mapM fun (_, type) => sizeBound type fuel
+    return sizes.foldl (fun total size => return (← total) + (← size)) (some 0)
+  | .ident _ n =>
+    if (← read).contains n then return none
+    let some td := (← getThe TState).pkg.types.find? (·.name == n) | return some 24
+    sizeBound td.type fuel
+  | _ => return none
+
+/-- Whether `count` values of these types surely fit in memory. -/
+private def fits (count : Nat) (types : List Expr) : InitM Bool := do
+  if count == 0 then return true
+  let sizes ← types.mapM fun t => sizeBound t
+  return (sizes.foldl (fun total size => return (← total) + (← size)) (some 0)).any (count * · ≤ 2 ^ 26)
+
+mutual
+
+/-- What in `e` may fail. -/
+private partial def doubts (e : Expr) : InitM Doubts := do
+  let doubt (what : String) : InitM Doubts := return [(e.span, what)]
+  match e with
+  | .ident .. | .lit .. | .funcLit .. => return []
+  | .paren _ a => doubts a
+  | .composite _ t elts => compositeDoubts e.span t elts
+  | .selector _ obj _ =>
+    -- A name of another package, or a method expression of a type of this one.
+    if (← importPath obj).isSome then return []
+    let type := match unparen obj with
+      | .star _ a => a
+      | a => a
+    let some n := identName type | doubt "a field or a method of a value"
+    if !(← read).contains n && (← getThe TState).pkg.types.any (·.name == n) then return []
+    doubt "a field or a method of a value"
+  | .unary _ op a =>
+    if op == "<-" then doubt "a channel receive" else doubts a
+  | .binary _ op a b =>
+    let operands := (← doubts a) ++ (← doubts b)
+    let safe ← match op with
+      | "/" | "%" => pure ((← constantInt b : Option Int).any (· != 0))
+      | "<<" | ">>" => smallConstant b
+      | "==" | "!=" => isConstantOperand a <||> isConstantOperand b
+      | _ => pure true
+    return operands ++ (if safe then [] else [(e.span, s!"the operator '{op}'")])
+  | .call _ callee args _ => callDoubts e.span callee args
+  | .index .. => doubt "an index"
+  | .sliceExpr .. => doubt "a slice expression"
+  | .star .. => doubt "a read through a pointer"
+  | .typeAssert .. => doubt "a type assertion"
+  | _ => doubt "this expression"
+
+private partial def allDoubts (es : List Expr) : InitM Doubts :=
+  return (← es.mapM doubts).flatten
+
+/-- An element of a literal, which can leave out its type. -/
+private partial def elementDoubts (type e : Expr) : InitM Doubts := do
+  let .composite s none elts := e | return ← doubts e
+  let type := match type with
+    | .star _ t => t
+    | t => t
+  compositeDoubts s (some type) elts
+
+private partial def compositeDoubts (s : Span) (type : Option Expr) (elts : List Expr) : InitM Doubts := do
+  let some type := type | return [(s, "a literal without a type")]
+  let kind ← underlyingExpr type
+  let found ← elts.mapM fun elt => do
+    let (key, value) := match elt with
+      | .keyValue _ k v => (some k, v)
+      | v => (none, v)
+    match kind with
+    | .mapType _ keyType valueType =>
+      let keys ← key.mapM (elementDoubts keyType)
+      return keys.getD [] ++ (← elementDoubts valueType value)
+    | .sliceType _ element | .arrayType _ _ element =>
+      let far ← match key with
+        | some k => pure !(← smallConstant k)
+        | none => pure false
+      return (if far then [(s, "a literal with this index")] else []) ++ (← elementDoubts element value)
+    | .structType .. => doubts value
+    | _ =>
+      -- A type of another package: a key names a field, or is a literal.
+      let field ← match key with
+        | none | some (.lit ..) => pure true
+        | some (.ident _ n) => isPredeclared n
+        | _ => pure false
+      return (if field then [] else [(s, "a literal with this key")]) ++ (← doubts value)
+  if (kind matches .arrayType .. | .structType ..) && !(← fits 1 [kind]) then
+    return [(s, "a value that may not fit in memory")]
+  let hashable ← match kind with
+    | .mapType _ keyType _ => isPlainKey keyType
+    | _ => pure true
+  return (if hashable then [] else [(s, "a map key that may not be hashable")]) ++ found.flatten
+
+private partial def callDoubts (s : Span) (callee : Expr) (args : List Expr) : InitM Doubts := do
+  let doubt (what : String) : InitM Doubts := return (s, what) :: (← allDoubts args)
+  match unparen callee with
+  | .ident _ n =>
+    if ← isPredeclared n then
+      match n, args with
+      | "make", type :: sizes =>
+        let count ← sizes.foldlM (init := some 0) fun count size => do
+          unless ← smallConstant size do return none
+          return count.map (max · ((← (constantInt size : TM _)).getD 0).toNat)
+        let parts ← match ← underlyingExpr type with
+          | .sliceType _ element => pure [element]
+          | .mapType _ key value => pure [key, value]
+          | _ => pure [type]
+        if let some count := count then
+          if ← fits count parts then return []
+        return [(s, "the size of this make")]
+      | "new", [t] =>
+        unless ← isType t do return ← doubts t
+        if ← fits 1 [t] then return [] else return [(s, "a value that may not fit in memory")]
+      | "len", _ | "cap", _ | "append", _ => return ← allDoubts args
+      | _, _ => pure ()
+    if ← isBasicType callee then return ← allDoubts args
+    doubt s!"a call of '{n}'"
+  | .sliceType _ element =>
+    if ← isBasicType element then allDoubts args else doubt "a conversion"
+  -- `(*T)(nil)`, as in `var _ I = (*T)(nil)`.
+  | .star _ type =>
+    if (args matches [.ident _ "nil"]) && (← isType type) && (← isPredeclared "nil") then return []
+    doubt "a call"
+  | .selector _ q fn =>
+    let some path ← importPath q | doubt s!"a call of the method '{fn}'"
+    let .ident _ q := q | doubt "a call"
+    let name := s!"a call of {q}.{fn}"
+    if path == "regexp" && (fn == "MustCompile" || fn == "MustCompilePOSIX") then
+      let st ← getThe TState
+      let locals ← read
+      if let [pattern] := args.filter fun a => !(exprIdents a).any locals.contains then
+        if let some (.str text, _) := Eval.constExpr st.goNames st.goTypes st.goConsts none pattern then
+          if simplePattern 0 false text.toList then return []
+      return [(s, "a regular expression that tolean does not check")]
+    if path == "fmt" && fn == "Errorf" then
+      if ← args.allM isPrintable then return [] else return ← doubt name
+    let some rule ← (dropRule q fn : TM _) | doubt name
+    let safe ← if rule == .format then args.allM isPrintable else (safeCall rule args : TM _)
+    if safe then allDoubts args else doubt name
+  | _ => doubt "a call"
+
+end
+
+/-- What in the target of an assignment may fail. -/
+private def targetDoubts (target : Expr) : InitM Doubts := do
+  match unparen target with
+  | .ident .. => return []
+  | .index s _ _ => return [(s, "a write through an index")]
+  | e => return [(e.span, "a write to a field or through a pointer")]
+
+/-- What in the statement may fail. -/
+private partial def statementDoubts (s : Stmt) : InitM Doubts := do
+  let all (ss : List Stmt) : InitM Doubts := return (← ss.mapM statementDoubts).flatten
+  match s with
+  | .block _ ss => all ss
+  | .expr _ e => doubts e
+  | .assign _ op lhs rhs =>
+    let mut operator := []
+    if let (true, [r]) := (["/=", "%=", "<<=", ">>="].contains op, rhs) then
+      unless (← constantInt r : Option Int).any (0 < ·) do operator := [(s.span, s!"the operator '{op}'")]
+    let targets ← if op == ":=" then pure [] else pure (← lhs.mapM targetDoubts).flatten
+    return operator ++ targets ++ (← allDoubts rhs)
+  | .incDec _ _ target => targetDoubts target
+  | .decl _ (.mk _ _ specs) =>
+    -- A local variable without a value takes the room of its type.
+    for spec in specs do
+      if let .value at_ names (some type) [] := spec then
+        unless ← fits names.length [type] do return [(at_, "a variable that may not fit in memory")]
+    allDoubts (parts s).2
+  | .ifStmt _ init cond body els =>
+    return (← all init.toList) ++ (← doubts cond) ++ (← all (body :: els.toList))
+  | .forStmt .. | .range .. => return [(s.span, "a loop")]
+  | .switchStmt .. | .typeSwitch .. => return [(s.span, "a switch")]
+  | .deferStmt .. => return [(s.span, "a defer")]
+  | .ret .. | .brk _ | .cont _ => return [(s.span, "a jump")]
+
+/-- Refuse the package: the code at `s` fails each time it starts. -/
+private def failsAlways {A : Type} (what : String) (s : Span) (reason : String) : InitM A := do
+  throwThe String (s!"{(← getThe TState).file}:{s.start.line}:{s.start.col}: {what} fails each time " ++
+    s!"the package starts: {reason}. Go runs it before any other function, and the output leaves it out")
+
+/-- Refuse a statement that stops the program. -/
+private def refuseStop (what : String) (s : Stmt) : InitM Unit := do
+  let .expr _ (.call at_ callee _ _) := s | return
+  match unparen callee with
+  | .ident _ "panic" => if ← isPredeclared "panic" then failsAlways what at_ "it calls panic"
+  | .selector _ q fn =>
+    let stops := match ← importPath q with
+      | some "os" => fn == "Exit"
+      | some "log" => fn == "Fatal" || fn == "Fatalf" || fn == "Fatalln"
+      | _ => false
+    if stops then failsAlways what at_ s!"it calls {(identName q).getD ""}.{fn}"
+  | _ => pure ()
+
+/-- Whether Go may leave the file out of a build: by a constraint line, by its
+name (`go/build`, `goodOSArchFile`), or because it needs cgo. -/
+private def mayBeLeftOut (pkg : Pkg) (path source : String) : Bool :=
+  let name := (path.splitOn "/").getLast!
+  let tags := (((name.splitOn ".").head!.splitOn "_").drop 1).reverse
+  let oses := ["aix", "android", "darwin", "dragonfly", "freebsd", "hurd", "illumos", "ios", "js",
+    "linux", "nacl", "netbsd", "openbsd", "plan9", "solaris", "wasip1", "windows", "zos"]
+  let arches := ["386", "amd64", "amd64p32", "arm", "armbe", "arm64", "arm64be", "loong64", "mips",
+    "mipsle", "mips64", "mips64le", "mips64p32", "mips64p32le", "ppc", "ppc64", "ppc64le", "riscv",
+    "riscv64", "s390", "s390x", "sparc", "sparc64", "wasm"]
+  let constrained := (source.splitOn "\n").any fun line =>
+    let line := line.trimAscii.toString
+    line.startsWith "//go:build" ||
+      line.startsWith "//" && (line.drop 2).toString.trimAscii.toString.startsWith "+build"
+  constrained || name.startsWith "_" || name.startsWith "." || name.endsWith "_test.go" ||
+    tags.head?.any (fun tag => oses.contains tag || arches.contains tag) ||
+    pkg.importsAs path "C" "C"
+
+/-- The comment line for what the check of one declaration assumes. -/
+private def assumption (what : String) (found : Doubts) : InitM (Option String) := do
+  if found.isEmpty then return none
+  let file := (← getThe TState).file
+  let places := (found.map fun (s, reason) => s!"{file}:{s.start.line}:{s.start.col}: {reason}").eraseDups
+  let more := if places.length > 5 then "; and others" else ""
+  return some s!"-- tolean: assumes that {what} finishes normally ({"; ".intercalate (places.take 5)}{more})"
+
+/-- Check the variables and `init` functions of the package. Gives the comment
+lines for what it assumes, and refuses what always fails. `skipped` gives the
+bodies that the parser did not read, and `optional` the files that Go may
+leave out, which never refuse the package. -/
+private def checkInitialization (pkg : Pkg) (cfg : Config) (decls : List Decl) (optional : List String)
+    (skipped : List (String × String × Span × List String)) : Except String (List String) := do
+  let reached := closure pkg cfg.roots
+  let prog := Eval.program decls
+  let start : TState := {
+    pkg, cfg
+    goConsts := Eval.constEnv (Eval.packageConsts prog.names prog.types [] decls)
+    goNames := prog.names
+    goTypes := prog.types }
+  -- The checks of library calls read the names of locals from the translator.
+  let enter (file : String) (locals : List String) : TM Unit :=
+    modify fun t => { t with
+      file, scopes := [locals.map fun n => { go := n, lean := n, ty := .nil }] }
+  let all : InitM (List String) := do
+    let mut lines := []
+    for v in pkg.values do
+      -- The translation of a variable that the roots reach keeps its panics.
+      unless v.keyword == "var" && (v.name == "_" || !reached.contains v.name) do continue
+      let some e := v.value | continue
+      let what := s!"the first value of the package-level variable '{v.name}'"
+      enter v.file []
+      lines := lines ++ (← assumption what (← doubts e)).toList
+    for f in pkg.funcs do
+      unless f.name == "init" && f.recv.isNone do continue
+      let what := s!"the 'init' function at {f.file}:{f.span.start.line}:{f.span.start.col}"
+      let locals := (statements f.body).flatMap declares
+      enter f.file locals
+      let line ← withReader (fun _ => locals) do
+        let top := match f.body with
+          | .block _ ss => ss
+          | s => [s]
+        let mut found := []
+        for s in top do
+          -- Reached for certain while nothing before it can fail.
+          if found.isEmpty && !optional.contains f.file then refuseStop what s
+          found := found ++ (← statementDoubts s)
+        assumption what found
+      lines := lines ++ line.toList
+    for (file, _, span, _) in skipped do
+      let what := s!"the 'init' function at {file}:{span.start.line}:{span.start.col}"
+      enter file []
+      lines := lines ++ (← assumption what [(span, "a body that tolean does not read")]).toList
+    return lines
+  return (← (all.run []).run' start)
+
 def translatePkg (pkg : Pkg) (cfg : Config) (ns : String) (sources : List String)
     (idents : List String := []) (decls : List Decl := []) : Except String String := do
   let reached := closure pkg cfg.roots
@@ -3929,7 +4371,17 @@ def translate (files : List (String × String)) (cfg : Config) (ns : String) : E
       | _ => none
     | .error _ => []
   -- The proved path reads the pointers in the owner form.
-  translatePkg pkg cfg ns (files.map (·.1)) idents (Pointers.lower (parsed.flatMap (·.2.decls)))
+  let decls := Pointers.lower (parsed.flatMap (·.2.decls))
+  let text ← translatePkg pkg cfg ns (files.map (·.1)) idents decls
+  -- After the translation, whose errors say more.
+  let optional := files.filterMap fun (path, source) =>
+    if mayBeLeftOut all path source then some path else none
+  let notes ← checkInitialization all cfg decls optional <| (deferred.filter (·.2.name == "init")).map fun (path, d) => (path, d.name, d.error.span, d.skipped)
+  -- The notes follow the first line, which says where the output comes from.
+  let (first, rest) := match text.splitOn "\n" with
+    | first :: rest => (first, rest)
+    | [] => (text, [])
+  return "\n".intercalate (first :: notes ++ rest)
 
 /-- The exported top-level functions of a package: the default roots. -/
 def exportedFunctions (files : List (String × String)) : Except String (List String) := do
