@@ -229,7 +229,11 @@ the checks that this model replaces.
 7. **The width of `int`.** The [proposal](../decisions/2027-01-02-go-int64.md)
    keeps `int64` at 64 bits. The output for `int` will use `Int64` by default
    or `Int32` at width 32. The arithmetic tactics are available now. The
-   output still uses `Int` with `Go.wrap64`.
+   output still uses `Int` with `Go.wrap64`. Both interpreters, the output
+   and the loop proofs must use the same capped length for a counted loop
+   up to `len(xs)` and for every slice `range`, including a value range.
+   Prove the fold over the prefix first. A fold over the whole list needs
+   a proof that its length fits.
 8. **Delete the string translation.** This is #558. After it, every
    accepted function has a theorem.
 

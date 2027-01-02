@@ -125,6 +125,112 @@ theorem drop (xs : List α) (h : xs.length = 2^63) :
 theorem byteCount (s : String) :
     0 ≤ stringLen32 s ∧ (stringLen32 s).toInt ≤ (bytes s).length := by int32_omega
 
+-- The upper bounds do not need a sign split, even on the quotient.
+theorem digit (n : Int64) (_h : 0 ≤ n) : n / 10 % 10 ≤ 9 := by int64_omega
+
+theorem digits (n : Int64) (_h : 0 ≤ n) : n % 10 + n / 10 % 10 ≤ 18 := by int64_omega
+
+theorem five (a b c d e : Int64) : a % 10 + b % 10 + c % 10 + d % 10 + e % 10 ≤ 45 := by int64_omega
+
+-- None of the clamps, wraps or literal branches needs a case split.
+theorem six (a b c d e f : List Int) (ha : len a ≤ 10) (hb : len b ≤ 10) (hc : len c ≤ 10)
+    (hd : len d ≤ 10) (he : len e ≤ 10) (hf : len f ≤ 10) :
+    len a + len b + len c + len d + len e + len f ≤ 60 := by int64_omega
+
+theorem eight (a b c d e f g h : List Int) (ha : len a ≤ 10) (hb : len b ≤ 10) (hc : len c ≤ 10)
+    (hd : len d ≤ 10) (he : len e ≤ 10) (hf : len f ≤ 10) (hg : len g ≤ 10) (hh : len h ≤ 10) :
+    len a + len b + len c + len d + len e + len f + len g + len h ≤ 80 := by int64_omega
+
+theorem threeFour (a b c : List Int) (ha : len a ≤ 10) (hb : len b ≤ 10) (hc : len c ≤ 10)
+    (w x y z : Int64) : len a + len b + len c + (if w < 0 then 1 else 0) +
+    (if x < 0 then 1 else 0) + (if y < 0 then 1 else 0) + (if z < 0 then 1 else 0) ≤ 34 := by int64_omega
+
+theorem fourThree (a b c d : List Int) (ha : len a ≤ 10) (hb : len b ≤ 10) (hc : len c ≤ 10)
+    (hd : len d ≤ 10) (x y z : Int64) : len a + len b + len c + len d +
+    (if x < 0 then 1 else 0) + (if y < 0 then 1 else 0) + (if z < 0 then 1 else 0) ≤ 43 := by int64_omega
+
+theorem setLen (xs : List Int) (i : Nat) (v : Int) (h : 0 < len xs) : 0 < len (xs.set i v) := by int64_omega
+
+theorem revLen (xs : List Int) : len xs.reverse = len xs := by int64_omega
+
+theorem rangeLen (n : Nat) (h : n < 2^63) : (len (List.range n)).toInt = n := by int64_omega
+
+theorem power (a b : Int64) (ha : 0 ≤ a) (hb : 0 ≤ b) (h : a < 2^31) (h' : b < 2^31) :
+    0 ≤ a + b := by int64_omega
+
+theorem power32 (a : Int32) (h : a < 2^20) : a < 2^21 := by int32_omega
+
+theorem natBound (n : Nat) (h : n < 2^31) : 0 ≤ Int64.ofNat n + 1 := by int64_omega
+
+theorem byteNat (b : UInt8) : b.toNat < 256 := by int64_omega
+
+theorem byteInc (b : UInt8) : (0 : Int64) ≤ Int64.ofNat b.toNat + 1 := by int64_omega
+
+theorem byteInt (b : UInt8) : 0 ≤ Int.ofNat b.toNat ∧ Int.ofNat b.toNat ≤ 255 := by int64_omega
+
+theorem letGoal (x : Int64) (h : x < 10) : let y := x + 1; y ≤ 10 := by int64_omega
+
+theorem letLocal (x : Int64) (h : x < 10) : x + 1 ≤ 10 := by
+  let y := x + 1
+  change y ≤ 10
+  int64_omega
+
+theorem limit32 (x : Int64) (h : x < 2^32) : x < 2^33 := by int64_omega
+
+theorem natWords (a b : Nat) (ha : a < 2^31) (hb : b < 2^31) :
+    0 ≤ Int64.ofNat a + Int64.ofNat b := by int64_omega
+
+theorem natLengths (a b : List Int) (ha : a.length < 2^31) (hb : b.length < 2^31) :
+    0 ≤ len a + len b := by int64_omega
+
+theorem powWrap : (2^64 : Int64) = 0 := by int64_omega
+
+theorem digitsNonneg (x : Int64) (h : 0 ≤ x) : 0 ≤ x % 10 + x / 10 % 10 := by int64_omega
+
+-- Use the length of replicate, never the elements. All the hypotheses of
+-- the length rules hold together one element below the cap. The result of
+-- appending one element reaches the cap exactly.
+theorem witnesses : ∃ xs : List Unit, xs.length = 2^63 - 2 ∧
+    (len xs).toInt = xs.length ∧ (0 : Int64).toInt.toNat < xs.length ∧
+    len (xs ++ [()]) = len xs + len [()] ∧ len (xs ++ [()]) = len xs + 1 ∧
+    len (() :: xs) = len xs + 1 ∧ (len (() :: xs)).toInt = (xs.length + 1 : Nat) := by
+  obtain ⟨xs, h⟩ : ∃ xs : List Unit, xs.length = 2^63 - 2 :=
+    ⟨List.replicate _ (), List.length_replicate⟩
+  have room : len xs < Int64.maxValue := by int64_omega
+  have valid : 0 < len xs := by int64_omega
+  refine ⟨xs, h, len_of_le (by omega), len_index (by decide) valid,
+    len_append xs [()] (by rw [List.length_singleton]; omega),
+    len_append_singleton xs () room, len_cons () xs room, ?_⟩
+  rw [len_of_le (by rw [List.length_cons]; omega), List.length_cons]
+
+theorem witnesses32 : ∃ xs : List Unit, xs.length = 2^31 - 2 ∧
+    (len32 xs).toInt = xs.length ∧ (0 : Int32).toInt.toNat < xs.length ∧
+    len32 (xs ++ [()]) = len32 xs + len32 [()] ∧ len32 (xs ++ [()]) = len32 xs + 1 ∧
+    len32 (() :: xs) = len32 xs + 1 ∧ (len32 (() :: xs)).toInt = (xs.length + 1 : Nat) := by
+  obtain ⟨xs, h⟩ : ∃ xs : List Unit, xs.length = 2^31 - 2 :=
+    ⟨List.replicate _ (), List.length_replicate⟩
+  have room : len32 xs < Int32.maxValue := by int32_omega
+  have valid : 0 < len32 xs := by int32_omega
+  refine ⟨xs, h, len32_of_le (by omega), len32_index (by decide) valid,
+    len32_append xs [()] (by rw [List.length_singleton]; omega),
+    len32_append_singleton xs () room, len32_cons () xs room, ?_⟩
+  rw [len32_of_le (by rw [List.length_cons]; omega), List.length_cons]
+
+-- At length 2^63 the last valid index under the cap is not the last index
+-- of the Lean list. This is the input of `beyond` and `drop` above.
+theorem oversized : ∃ xs : List Unit, xs.length = 2^63 ∧ len xs = Int64.maxValue ∧
+    (len xs - 1).toNatClampNeg = xs.length - 2 ∧ len (xs.drop 1) = len xs ∧
+    len (xs ++ [()]) ≠ len xs + 1 := by
+  obtain ⟨xs, h⟩ : ∃ xs : List Unit, xs.length = 2^63 :=
+    ⟨List.replicate _ (), List.length_replicate⟩
+  have atCap : len xs = Int64.maxValue := by int64_omega
+  exact ⟨xs, h, atCap, beyond xs h, drop xs h, full xs () atCap⟩
+
+example (a b c d e f : List Int) (_ha : len a ≤ 10) (_hb : len b ≤ 10) (_hc : len c ≤ 10)
+    (_hd : len d ≤ 10) (_he : len e ≤ 10) (_hf : len f ≤ 10) : True := by
+  fail_if_success have : len a + len b + len c + len d + len e + len f ≤ 59 := by int64_omega
+  trivial
+
 example (x : Int64) : x = x := by
   fail_if_success have : x + 1 > x := by int64_omega
   fail_if_success have : 0 ≤ (if x < 0 then -x else x) := by int64_omega
@@ -154,6 +260,11 @@ run_cmd do
       ``branch, ``outside, ``same, ``order, ``remainder, ``quotient, ``nat, ``cast, ``narrow, ``widen,
       ``inc32, ``overflow32, ``sign32, ``trunc32, ``bool32, ``call, ``bounds, ``fits, ``fits32, ``valid,
       ``mapped, ``empty, ``last, ``beyond, ``grow, ``full, ``make, ``drop, ``byteCount,
+      ``digit, ``digits, ``five, ``six, ``eight, ``threeFour,
+      ``fourThree, ``setLen, ``revLen, ``rangeLen, ``power, ``power32,
+      ``natBound, ``byteNat, ``byteInc, ``byteInt, ``letGoal, ``letLocal,
+      ``limit32, ``natWords, ``natLengths, ``powWrap, ``digitsNonneg, ``witnesses,
+      ``witnesses32, ``oversized,
       ``len_eq_zero, ``len_nonneg, ``len_le_length, ``len_of_le, ``len_index, ``len_map,
       ``len_append, ``len_append_singleton, ``len_cons, ``len32_eq_zero, ``len32_nonneg,
       ``len32_le_length, ``len32_of_le, ``len32_index, ``len32_map, ``len32_append,

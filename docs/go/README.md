@@ -251,7 +251,16 @@ bound because adding one to the largest value gives the smallest value.
 Multiplication needs a constant factor. Division and remainder need a
 constant divisor. Signed division rounds toward zero. The tactics do not
 reason about bitwise operations or prove loop invariants by induction.
-If a proof needs more than six levels of case splits, split the goal first.
+They use bounds on bytes, lengths and remainders before trying cases.
+For example, they can bound a sum of five terms of the form `x % 10` by 45
+without knowing the signs. If the proof needs the exact remainders, five
+or more unknown signs can still be expensive. Give the signs or bound
+parts of the sum separately.
+
+The tactics stop after six levels of case splits. A long switch, several
+independent conditions or many inequalities can reach a limit. For nested
+`if` expressions, try `repeat' split` followed by `all_goals int64_omega`.
+For a dependent `if h : p then … else …` (`dite`), use `split` first.
 
 The tactics also know the [length rule](../decisions/2027-01-02-go-int64.md#lengths).
 `tolean.Go.len xs` caps a list length at `Int64.maxValue`. Use `len32` for
