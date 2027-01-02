@@ -1,16 +1,21 @@
 # Merges the open pull requests that are linked to a pull request that merged.
-# Two pull requests are linked when the description of either one has a line
-# that names the other:
+# A pull request is linked to another one when its description has a line that
+# names the other:
 #
 #   Linked: shihangw/tolean#123
 #
+# It then merges after that one. A line in a code block or a comment does not
+# count, and the line never merges the pull request that it names. So nobody can
+# merge a pull request by naming it in another repository.
+#
 # A repository calls this workflow to merge its own pull requests. The caller
 # gives it `contents: write` and `pull-requests: write`, and `actions: write`
-# when it names a workflow in `start`.
+# when it names a workflow in `start`. Pin the call to a commit that you read.
 #
-# A link counts only when the branch of the pull request that has the line is in
-# that pull request's own repository. Without this rule, anyone could open a
-# pull request from a fork and have it merged by naming another one.
+# The branch of a linked pull request must be in the repository that it targets.
+# Without this rule, anyone could open one from a fork and have it merged. The
+# rules for the default branch apply to the merge. Where there are none, it
+# merges the current head without looking at checks or reviews.
 name: merge-linked
 
 on:
@@ -46,11 +51,14 @@ jobs:
       DRY_RUN: ${{ inputs.dry-run }}
     steps:
       - name: Merge the linked pull requests
+        # This shell stops when a command in a pipe fails.
+        shell: bash
         run: |
           say() { echo "$1" | tee -a "$GITHUB_STEP_SUMMARY"; }
           # The pull requests that the description on standard input links to.
           links() {
-            tr -d '\r' | { grep -iE '^Linked: *[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+#[0-9]+ *$' || true; } |
+            tr -d '\r' | perl -0pe 's/<!--.*?(-->|\z)//gs; s/^ {0,3}(```+|~~~+).*?(^ {0,3}\1[`~]*[ \t]*$|\z)//gms' |
+              { grep -iE '^Linked: *[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+#[0-9]+ *$' || true; } |
               sed -E 's/^[^:]*: *//; s/ *$//' | tr '[:upper:]' '[:lower:]'
           }
           lower() { tr '[:upper:]' '[:lower:]' <<<"$1"; }
@@ -64,29 +72,20 @@ jobs:
             echo "::error::$MERGED has not merged into its default branch"
             exit 1
           fi
-          {
-            # The links in the pull request that merged.
-            jq -r 'select(.head.repo.full_name == .base.repo.full_name) | .body // ""' <<<"$other" |
-              links | { grep -F "$(lower "$GH_REPO")#" || true; } | sed 's/.*#//'
-            # The open pull requests here that link to it.
-            gh api --paginate "repos/$GH_REPO/pulls?state=open&per_page=100" --jq '.[]
-              | select(.head.repo.full_name == .base.repo.full_name) | "\(.number)\t\(.body // "" | @base64)"' |
-              while IFS=$'\t' read -r number body; do
-                if base64 -d <<<"$body" | links | grep -qxF "$(lower "$MERGED")"; then echo "$number"; fi
-              done
-          } | sort -nu > linked
+          gh api --paginate "repos/$GH_REPO/pulls?state=open&per_page=100" --jq '.[]
+            | select(.head.repo.full_name == .base.repo.full_name) | "\(.number)\t\(.body // "" | @base64)"' > open
+          while IFS=$'\t' read -r number body; do
+            base64 -d <<<"$body" | links > names
+            if grep -qxF "$(lower "$MERGED")" names; then echo "$number"; fi
+          done < open | sort -n > linked
 
           failed=false
           merged=false
           while read -r number; do
             pull=$(gh api "repos/$GH_REPO/pulls/$number")
-            if [ "$(jq -r .state <<<"$pull")" != open ]; then
-              say "#$number is closed already."
-              continue
-            fi
-            if ! jq -e '.head.repo.full_name == .base.repo.full_name and .base.ref == .base.repo.default_branch and (.draft | not)' \
+            if ! jq -e '.base.ref == .base.repo.default_branch and (.draft | not)' \
               <<<"$pull" > /dev/null; then
-              echo "::error::#$number is a draft, comes from a fork or does not target the default branch, so merge it by hand"
+              echo "::error::#$number is a draft or does not target the default branch, so merge it by hand"
               failed=true
               continue
             fi
