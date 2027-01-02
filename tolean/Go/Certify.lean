@@ -41,7 +41,8 @@ theorem, Lean refuses the file.
 
 A theorem covers a function whose parameters and result are `int`, `int64`,
 `bool`, `string`, a struct of the package, or a slice of these or of
-slices of them, or that panics and returns such a value.
+slices of them, or that panics and returns such a value. A small loop-free
+function can also take or return the abstract error value `Go.error`.
 The certificate defines an encoder for each struct, which gives the
 interpreter's value of a printed structure, and a slice maps the encoder of
 its elements. A function with several results returns a tuple, which the
@@ -87,6 +88,7 @@ def encoder (structs : Structs) (ns : String) : IR.Ty → Option (String × Stri
   | .int => some ("Int", "Val.int")
   | .bool => some ("Bool", "Val.bool")
   | .string => some ("String", "Val.str")
+  | .ext .error => some ("_root_.tolean.Go.error", "Val.err")
   | .struct ⟨"", name⟩ =>
     if (structs.lookup name).isSome then
       some (s!"_root_.{ns}.{tolean.IR.identName name}", s!"enc.{tolean.IR.identName name}")
@@ -1145,6 +1147,26 @@ def legacyIndex (free : List String) (params : List (String × IR.Ty)) (ret : IR
       | _ => false) ||
     !(es.all allowed))
 
+/-- The proved translator puts errors directly in the signature or among
+multiple results, not in a slice or struct. A panic adds an outer Except. -/
+private def errorSignature (params : List (String × IR.Ty)) (ret : IR.Ty) : Bool :=
+  let isErr := fun (t : IR.Ty) => t matches .ext .error
+  let result := match ret with | .except _ t => t | t => t
+  params.any (fun p => isErr p.2) || match result with
+    | .tuple ts => ts.any isErr
+    | t => isErr t
+
+/-- The first error links unfold small, loop-free bodies. Count a helper
+once per use, since the link proof unfolds each call. A missing cost means
+that a loop, index or larger body lies somewhere in the call tree. -/
+private def errorCost (costs : List (String × Nat)) (calls : List String)
+    (arity : Nat) (body : IR.Body) : Option Nat := do
+  guard (loopsOf body).isEmpty
+  let mut cost := arity + (bodyParts body).1.length + (binders body).length
+  for name in calls do cost := cost + (← costs.lookup name)
+  guard (cost ≤ 48)
+  return cost
+
 /-- Main's reason for leaving out the function `d` (`refusal` on main), or
 `none` when main gives it a theorem. -/
 def legacyRefusal (structs : Structs) (ns : String) (covered free : List String) :
@@ -1152,7 +1174,7 @@ def legacyRefusal (structs : Structs) (ns : String) (covered free : List String)
   | .function _ params ret body =>
     if !(params.all fun (_, t) => (encoder structs ns t).isSome) ||
         (resultCode structs ns ret "").isNone then
-      some "only int, int64, bool, string, struct, slice and tuple parameters and results have a certificate yet"
+      some "this parameter or result type has no certificate yet"
     else if !(body.refs.all fun r => covered.contains r.name || (structs.lookup r.name).isSome) then
       some "it calls a function that has no certificate"
     else if legacyIndex free params ret body then
@@ -1168,7 +1190,7 @@ def refusal (structs : Structs) (ns : String) (covered free : List String) (dept
   | .function _ params ret body =>
     if !(params.all fun (_, t) => (encoder structs ns t).isSome) ||
         (resultCode structs ns ret "").isNone then
-      some "only int, int64, bool, string, struct, slice and tuple parameters and results have a certificate yet"
+      some "this parameter or result type has no certificate yet"
     else if !(body.refs.all fun r => covered.contains r.name || (structs.lookup r.name).isSome) then
       some "it calls a function that has no certificate"
     -- The link proof unfolds and splits each index, and `g[i][j][k]`
@@ -1282,6 +1304,9 @@ def certify (files : List (String × String)) (cfg : Translate.Config)
     (structDecoder structs transNs n fs).map fun _ => s!"dec.{tolean.IR.identName n}"
   let mut covered : List String := []
   let mut skipped : List (String × String) := []
+  -- Only newly covered signatures and their callers use the error rule.
+  let mut errorUsers : List String := []
+  let mut errorCosts : List (String × Nat) := []
   -- The functions so far that neither index nor call one that may.
   let mut free : List String := []
   -- The same for main's rules (`legacyIndexFree`), and the functions
@@ -1315,7 +1340,8 @@ def certify (files : List (String × String)) (cfg : Translate.Config)
     if legacyIndexFree legacyFree (structs.map (·.1)) name body then
       legacyFree := name :: legacyFree
     -- Main's rules first: a function that they admit keeps main's proof.
-    let legacy := (legacyRefusal structs transNs legacyCovered legacyFree d).isNone
+    let usesError := errorSignature params ret || calls.any errorUsers.contains
+    let legacy := !usesError && (legacyRefusal structs transNs legacyCovered legacyFree d).isNone
     if !legacy then
       if let some reason := refusal structs transNs covered free indexDepths d then
         skipped := skipped ++ [(name, reason)]
@@ -1323,10 +1349,17 @@ def certify (files : List (String × String)) (cfg : Translate.Config)
       if let some reason := branchIndex indexDepths branchy name params body then
         skipped := skipped ++ [(name, reason)]
         continue
-    let .function _ _ _ body := d | continue
-    -- What the proof may use: main's view for a function that main admits.
-    let seen := if legacy then legacyCovered else covered
+    let cost := if free.contains name then errorCost errorCosts calls params.length body else none
+    if let some n := cost then
+      errorCosts := (name, n) :: errorCosts
+    else if usesError then
+      skipped := skipped ++ [(name, "an error parameter or result needs a small body without loops or indexes, including in helpers")]
+      continue
+    -- Keep the earlier proofs' simplification rules unchanged.
+    let seen := if legacy then legacyCovered else if usesError then covered else
+      covered.filter (!errorUsers.contains ·)
     let seenLoops := if legacy then legacyLoopNames else loopNames
+    if usesError then errorUsers := name :: errorUsers
     let original := independent.contains name
     let calls : LoopCalls := {
       loopUsers
@@ -1389,7 +1422,7 @@ def certify (files : List (String × String)) (cfg : Translate.Config)
     -- A function with loops, or one that calls one, rewrites each loop with
     -- its lemma.
     let available := if original then directLoops else seenLoops ++ lemmaNames
-    let loopSet := if available.isEmpty || (lemmas.isEmpty && body.refs.isEmpty) then [] else
+    let loopSet := if usesError || available.isEmpty || (lemmas.isEmpty && body.refs.isEmpty) then [] else
       available ++ loopSimps ++ decoders
     let callees := ((seen ++ [name]).map fun c => s!"_root_.{transNs}.{tolean.IR.identName c}")
     theorems := theorems.push <|

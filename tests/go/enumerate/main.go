@@ -3,7 +3,7 @@
 // for each combination of index depth, leaf type, use of the leaf, source,
 // local alias, helper call, loop and writes, plus mixed reads in one loop
 // (mixed), branches without a loop (branches), appends to local literals
-// (appended) and a few fixed shapes,
+// (appended), error values (errorValues) and a few fixed shapes,
 // certifies it, and compiles every certificate that covers a function. It
 // exits non-zero on an unexpected rejection.
 //
@@ -748,6 +748,91 @@ func branchReads() []kase {
 	return out
 }
 
+// Vary how an error is made and returned, then test nil on either side
+// of each comparison. The second group reads the result of a helper.
+func errorValues() []kase {
+	var out []kase
+	add := func(name, src string) { out = append(out, kase{"Error" + name, "package p\n" + src, []string{"F"}}) }
+	for _, source := range []struct{ name, imports, value string }{
+		{"Param", "", "e"}, {"New", `import "errors"`, `errors.New(s)`}, {"Wrap", `import "fmt"`, `fmt.Errorf("%w: failed", e)`},
+	} {
+		for _, result := range []struct{ name, ty, value, zero string }{
+			{"Single", "error", source.value, "nil"},
+			{"Pair", "(int, error)", "n, " + source.value, "0, nil"},
+			{"First", "(error, bool)", source.value + ", true", "nil, false"},
+			{"Panic", "(int, error)", "8/n, " + source.value, "0, nil"},
+		} {
+			for _, branch := range []string{"", "Branch"} {
+				body := "return " + result.value
+				if branch != "" {
+					body = "if e == nil {return " + result.zero + "}\n" + body
+				}
+				add(source.name+result.name+branch, fmt.Sprintf("%s\nfunc F(n int, s string, e error) %s {\n%s\n}\n", source.imports, result.ty, body))
+			}
+		}
+	}
+	for _, helper := range []string{"Direct", "Call", "Pair", "Panic"} {
+		for _, op := range []string{"==", "!="} {
+			for _, side := range []string{"Left", "Right"} {
+				for _, use := range []string{"Test", "Branch"} {
+					test := "nil " + op + " e"
+					if side == "Right" {
+						test = "e " + op + " nil"
+					}
+					h, bind := "", "e := err\n"
+					switch helper {
+					case "Call":
+						h = "func H(e error) error {return e}\n"
+						bind = "e := H(err)\n"
+					case "Pair", "Panic":
+						v := "n"
+						if helper == "Panic" {
+							v = "8/n"
+						}
+						h = "func H(e error, n int) (int, error) {return " + v + ", e}\n"
+						bind = "_, e := H(err,n)\n"
+					}
+					ret := "bool {return " + test + "}"
+					if use == "Branch" {
+						ret = "int {if " + test + " {return n}\nreturn 0}"
+					}
+					name := helper + map[string]string{"==": "Eq", "!=": "Ne"}[op] + side + use
+					add(name, h+"func F(err error, n int) "+strings.Replace(ret, "{", "{\n"+bind, 1)+"\n")
+				}
+			}
+		}
+	}
+	// The most branches of each kind that the size limit admits. The proof
+	// must not take one path for each combination of them.
+	const pair, newError = "(int, error)", `import "errors"` + "\n"
+	for _, c := range []struct {
+		name               string
+		count              int
+		before, result     string
+		start, branch, end string
+	}{
+		{"Return", 15, "", "error", "", "if p# {return e}", "return nil"},
+		{"ReturnNew", 11, newError, "error", "", `if p# {return errors.New("#")}`, "return e"},
+		{"Set", 10, "", "error", "var r error", "if p# {r = e}", "return r"},
+		{"Clear", 11, "", "error", "", "if p# {e = nil}", "return e"},
+		{"ReturnPair", 8, "", pair, "", "if p# {return #, e}", "return n, nil"},
+		{"ReturnNewPair", 7, newError, pair, "", `if p# {return #, errors.New("#")}`, "return n, nil"},
+		{"ReturnPanic", 2, "", pair, "", "if p# {return 8/n, e}", "return n, nil"},
+		{"SetPair", 5, newError, pair, "x := 0", "if p# {\nx = #\ne = errors.New(\"#\")\n}", "return x, e"},
+		{"ReturnCall", 7, "func H(e error) error {return e}\n", "error", "", "if p# {return H(e)}", "return nil"},
+		{"Chain", 1, "func H(n int, b bool, e error) (int, error) {\nif b {return 0, e}\nreturn n, nil\n}\n", pair, "s := 0",
+			"v#, e# := H(n, p#, e)\nif e# != nil {return s, e#}\ns += v#", "return s, nil"},
+	} {
+		body, params := c.start+"\n", "n int, e error"
+		for n := 0; n < c.count; n++ {
+			body += strings.ReplaceAll(c.branch, "#", strconv.Itoa(n)) + "\n"
+			params += fmt.Sprintf(", p%d bool", n)
+		}
+		add(fmt.Sprintf("Many%s%d", c.name, c.count), fmt.Sprintf("%sfunc F(%s) %s {\n%s%s\n}\n", c.before, params, c.result, body, c.end))
+	}
+	return out
+}
+
 // all lists every case: the grid of specs, then the fixed shapes.
 func all() []kase {
 	var out []kase
@@ -787,6 +872,7 @@ func all() []kase {
 		}
 	}
 	out = append(out, appended()...)
+	out = append(out, errorValues()...)
 	out = append(append(append(append(append(append(append(out, mixed()...), branches()...), fixed...), comparisons()...), sequential()...), conditionLoops()...), scaling()...)
 	return append(append(out, reads()...), branchReads()...)
 }
@@ -802,7 +888,7 @@ func requiresRoot(name string) bool {
 		return !strings.HasPrefix(name, "AppendConditional") && !strings.HasPrefix(name, "AppendGap") &&
 			!strings.Contains(name, "L5R")
 	}
-	return strings.HasPrefix(name, "Compare") || strings.HasPrefix(name, "Sequential") ||
+	return strings.HasPrefix(name, "Error") || strings.HasPrefix(name, "Compare") || strings.HasPrefix(name, "Sequential") ||
 strings.HasPrefix(name, "Conditions") || strings.HasPrefix(name, "Scale") ||
 		strings.HasPrefix(name, "Reads") || strings.HasPrefix(name, "BranchRead")
 }
