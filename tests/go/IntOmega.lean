@@ -193,6 +193,23 @@ theorem mapTake (xs : List Int64) (f : Int64 → Int64) :
 theorem invariant (i n : Int64) (h0 : 0 ≤ i) (h : i < n) :
     0 ≤ i ∧ i ≤ n ∧ 0 < i + 1 ∧ i + 1 ≤ n ∧ n - i > 0 ∧ i < i + 1 ∧ 0 < n ∧ -1 < i := by int64_omega
 
+def days6 (m : Int64) : Int64 :=
+  if m == 1 then 31 else if m == 2 then 31 else if m == 3 then 31 else
+  if m == 4 then 31 else if m == 5 then 31 else if m == 6 then 31 else 30
+
+theorem switch6 (m : Int64) : 28 ≤ days6 m := by unfold days6; int64_omega
+
+def days7 (m : Int64) : Int64 :=
+  if m == 1 then 31 else if m == 2 then 31 else if m == 3 then 31 else
+  if m == 4 then 31 else if m == 5 then 31 else if m == 6 then 31 else
+  if m == 7 then 31 else 30
+
+theorem switch7 (m : Int64) : 28 ≤ days7 m := by unfold days7; int64_omega
+
+theorem twoValues (a b c d e f : Int64) (ha : 0 ≤ a) (ha' : a ≤ 1)
+    (_b : b ≠ 0) (_c : c ≠ 0) (_d : d ≠ 0) (_e : e ≠ 0) (_f : f ≠ 0) :
+    a = 0 ∨ a = 1 := by int64_omega
+
 theorem signAndBound (a b c d e f : List Int) (ha : len a ≤ 10) (_hb : len b ≤ 10) (_hc : len c ≤ 10)
     (_hd : len d ≤ 10) (_he : len e ≤ 10) (_hf : len f ≤ 10) (x : Int64) (hx : x ≠ 0) :
     (x < 0 ∨ 0 < x) ∧ len a ≤ 10 := by int64_omega
@@ -297,6 +314,7 @@ run_cmd do
       ``natBound, ``byteNat, ``byteInc, ``byteInt, ``letGoal, ``letLocal,
       ``limit32, ``natWords, ``natLengths, ``powWrap, ``digitsNonneg, ``witnesses,
       ``witnesses32, ``oversized,
+      ``switch6, ``switch7, ``twoValues,
       ``mapTake, ``invariant, ``signAndBound, ``decode, ``decimal, ``clock, ``byteLe,
       ``byteEq, ``byteLt, ``sliceLength, ``shorter, ``truePart,
       ``len_eq_zero, ``len_nonneg, ``len_le_length, ``len_of_le, ``len_index, ``len_map,

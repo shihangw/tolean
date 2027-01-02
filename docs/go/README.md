@@ -255,7 +255,10 @@ They use bounds on bytes, lengths and remainders before trying cases.
 For example, they can bound a sum of five terms of the form `x % 10` by 45
 without knowing the signs. If the proof needs the exact remainders, five
 or more unknown signs can still be expensive. Give the signs or bound
-parts of the sum separately.
+parts of the sum separately. Decoding digits of a negative number may
+also need a separate proof. For example, prove the result for the
+nonnegative magnitude first, taking care not to negate `Int64.minValue`
+in `Int64`.
 
 The tactics stop after six levels of case splits. A long switch, several
 independent conditions or many inequalities can reach a limit. For nested

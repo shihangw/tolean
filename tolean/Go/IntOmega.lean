@@ -112,7 +112,13 @@ private def solve (depth : Nat) (m : MetaProblem) : OmegaM Expr := do
   let (m, _) ← m.processFacts
   let p ← eliminate m.problem
   if let some proof := p.proveFalse? then return ← instantiateMVars (← proof)
-  let h :: rest := m.disjunctions
+  -- Omega prepends cases from the negated goal. Keep them first, but
+  -- delay choices of the exact capped length until after user hypotheses.
+  let (caps, cases) ← m.disjunctions.partitionM fun fact => do
+    let_expr Or lhs _ := (← inferType fact) | return false
+    let_expr Eq _ x _ := lhs | return false
+    return x.isAppOf ``cap
+  let h :: rest := cases ++ caps
     | throwError "could not prove the goal:\n{← formatErrorMessage m.problem}"
   let depth + 1 := depth | throwError "case split limit (6 levels) reached; split the goal first"
   let_expr Or a b := (← whnfD (← inferType h)) | throwError "expected a disjunction"
@@ -127,8 +133,7 @@ private def solve (depth : Nat) (m : MetaProblem) : OmegaM Expr := do
 private def finish (depth : Nat) : TacticM Unit := liftMetaFinishingTactic fun g => do
   let some g ← g.falseOrByContra | return ()
   g.withContext do
-    -- Omega prepends cases. Try the hypotheses before the added range facts.
-    let facts := (← getLocalHyps).toList.reverse
+    let facts := (← getLocalHyps).toList
     let proof ← OmegaM.run (solve depth { facts }) {}
     g.assign (← mkAuxTheorem (← g.getType) proof (zetaDelta := true))
 
@@ -177,7 +182,10 @@ private def runPart (name : String) : TacticM Unit := do
     liftMetaTactic fun g => return [← ranges g]
     evalTactic (← `(tactic| (
       simp -failIfUnchanged only [Int.reduceLE, ↓reduceIte] at *
-      all_goals simp -failIfUnchanged (disch := word_bound) only [Int.bmod_eq_of_le,
+      -- With a discharger, simp can revisit nested branches exponentially.
+      -- Bound that pass too, before the solver gets its six levels.
+      all_goals simp -failIfUnchanged (maxSteps := 40000) (disch := word_bound) only [
+        Int.bmod_eq_of_le,
         Int.tdiv_eq_ediv_of_nonneg, Int.tmod_eq_emod_of_nonneg] at *
       all_goals simp -failIfUnchanged only [wrap64, wrap32, Int.tmod_def, trunc] at *)))
   unless (← getGoals).isEmpty do
