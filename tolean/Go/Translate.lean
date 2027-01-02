@@ -1,5 +1,7 @@
+import Lean.Data.Name
 import tolean.Go.Syntax.Names
 import tolean.Go.Syntax.Parser
+import tolean.Go.Translate.ModelNames
 import tolean.Go.Translate.Pointers
 import tolean.Go.Translate.Pure
 import tolean.Go.Translate.Uses
@@ -123,6 +125,8 @@ structure TState where
   ns : String := ""
   /-- The type names that a field of the structure being written hides. -/
   hidden : List String := []
+  /-- The names that need their full form (`capturedModelNames`). -/
+  captured : List String := []
   /-- The names that the function being written declares. -/
   locals : List String := []
   cfg : Config
@@ -202,15 +206,39 @@ def inFile {A : Type} (file : String) (act : TM A) : TM A := do
   modify fun s => { s with file := saved }
   return result
 
+/-- The names that the output writes in the body of a function, such as
+`Id.run`, which a local of the function would take the place of. -/
+def shadowable : List String := ["Id", "ForInStep", "pure"]
+
+/-- `name`, a name that the output takes from Lean or from the model, as `full`
+when something could capture the short form: the namespace or a declaration of
+the output (`captured`), or a field of the structure that is being written, a
+type of the package or a local of the function (`shadowable`) with the name
+`head`. -/
+def outside (head name : String) (full : String := "_root_." ++ name) : TM String := do
+  let s ← get
+  return if s.captured.contains name || s.hidden.contains head ||
+    s.pkg.types.any (·.name == head) || (shadowable.contains head && s.locals.contains head)
+    then full else name
+
+/-- The name `name` of the model, such as `Go.wrap64`. Each one that the string
+translation writes short goes through here. -/
+def model (name : String) (head : String := "") : TM String :=
+  outside head name s!"_root_.tolean.{name}"
+
+/-- `pure` as the function being written names it. -/
+def pureName : TM String := outside "pure" "pure" "_root_.Pure.pure"
+
 /-- The monad of the function being written: `StateM` for effects, and
 `Except Go.Panic` over it when the function can panic. -/
 def monadText : TM String := do
   let st ← get
-  return match st.inEffectful, st.inPanicking with
-    | true, true => s!"ExceptT Go.Panic (StateM {st.stateVar})"
-    | true, false => s!"StateM {st.stateVar}"
-    | false, true => "Except Go.Panic"
-    | false, false => "Id"
+  let panic ← model "Go.Panic"
+  match st.inEffectful, st.inPanicking with
+    | true, true => return s!"{← outside "ExceptT" "ExceptT"} {panic} ({← outside "StateM" "StateM"} {st.stateVar})"
+    | true, false => return s!"{← outside "StateM" "StateM"} {st.stateVar}"
+    | false, true => return s!"{← outside "Except" "Except"} {panic}"
+    | false, false => outside "Id" "Id"
 
 /-! ## Names -/
 
@@ -530,6 +558,79 @@ def captures (pkg : Pkg) (name : String) : Bool :=
   outputNames.contains name || pkg.types.any (·.name == name) ||
     pkg.funcs.any (·.name == name) || pkg.values.any (·.name == name)
 
+/-- The components of the Lean namespace `ns`, and `ns` without the space
+around it. -/
+def parseNamespace (ns : String) : Except String (List String × String) := do
+  let ns := ns.trimAscii.toString
+  let components := ns.toName.components
+  if components.isEmpty || components.any (fun c => c matches .num .. || c == `_root_) then
+    throw s!"'{ns}' is not the name of a Lean namespace"
+  return (components.map (·.toString (escape := false)), ns)
+
+/-- The namespace of the certificate of a translation in the namespace `ns`.
+`«Go»Cert` is not a name, so the suffix goes inside the quotes. -/
+def certNamespace (ns : String) : String :=
+  if ns.endsWith "»" then s!"{(ns.dropEnd 1).toString}Cert»" else ns ++ "Cert"
+
+/-- The full names, as components, that the translation of `pkg` declares in
+the namespace with the components `ns`. Of the methods of the interfaces, the
+output declares those in `methods`; `none` counts every one. -/
+def declaredNames (pkg : Pkg) (cfg : Config) (ns : List String)
+    (methods : Option (List (String × String))) : List (List String) :=
+  let reached := closure pkg cfg.roots
+  let types := pkg.types.filter fun t => reached.contains t.name && !cfg.eraseTypes.contains t.name
+  let members := types.flatMap fun t => match t.type with
+    | .structType _ fields => (structFieldNames fields).map fun f => [t.name, f.1]
+    | .interfaceType _ ms => match methods with
+      | some used => (used.filter (·.1 == t.name)).map fun m => [t.name, m.2]
+      | none => ms.filterMap fun
+        | .mk _ [m] _ _ => some [t.name, m]
+        | _ => none
+    | _ => []
+  let declared := members ++ types.map (fun t => [t.name]) ++
+    (pkg.funcs.filter (reached.contains ·.name)).map (·.name.splitOn ".") ++
+    (pkg.values.filter (reached.contains ·.name)).map (fun v => [v.name])
+  declared.map (ns ++ ·)
+
+/-- The names that need their full form in the translation of `pkg` in the
+namespace `ns`, written from the namespaces `writing` or from one of the types
+in `ns`. It includes `tolean` when `open tolean` could open a namespace of the
+output. -/
+def capturedModelNames (pkg : Pkg) (cfg : Config) (ns : List String)
+    (writing : List (List String)) (methods : Option (List (String × String)) := none) :
+    List String :=
+  let declared := declaredNames pkg cfg ns methods
+  let writing := writing ++ pkg.types.map (fun t => ns ++ [t.name])
+  let hidesModel := writing.any fun w => (List.range w.length).any fun k =>
+    k > 0 && (ns :: declared).any ((w.take k ++ ["tolean"]).isPrefixOf ·)
+  (if hidesModel then ["tolean"] else []) ++ tolean.Go.IR.capturedNames writing declared
+
+/-- `open tolean`, from the root when the output could hide the namespace. -/
+def openModel (captured : List String) : String :=
+  if captured.contains "tolean" then "open _root_.tolean" else "open tolean"
+
+/-- The name that the translation reads for the Go identifier `name`. Lean
+reads `_root_` in a name as the root, also in quotes, so the identifier gets a
+`'`, which no Go identifier has. -/
+def goName (name : String) : String := if name == "_root_" then "_root_'" else name
+
+/-- `cfg` with its Go identifiers as the translation reads them. -/
+def Config.goNames (cfg : Config) : Config :=
+  { roots := cfg.roots.map goName, eraseTypes := cfg.eraseTypes.map goName,
+    erasePackages := cfg.erasePackages.map goName }
+
+/-- The tokens of a Go file, with the identifiers as the translation reads
+them. -/
+def lexGo (source : String) : Except ParseError (Array Token) := do
+  return (← lex source).map fun t => match t.kind with
+    | .ident name => { t with kind := .ident (goName name) }
+    | _ => t
+
+def parseGo (source : String) : Except ParseError File := do
+  match Parse.parseFile.run { tokens := ← lexGo source } with
+  | .ok f _ => .ok f
+  | .error e _ => .error e
+
 /-- `protected ` when `f` is a method whose name would capture another. -/
 def methodMark (pkg : Pkg) (f : FuncDef) : String :=
   match f.recv with
@@ -542,24 +643,6 @@ def rootName (t : Ty) (lt : String) : String :=
   if [Ty.int, .bool, .byte, .string].contains t && !lt.startsWith "_root_." then "_root_." ++ lt
   else lt
 
-/-- One of `declared` that `code` also uses as a name of the model, such as
-`Go.errorsNew`. In a namespace that ends in `Go`, Lean reads that text as the
-package's own `errorsNew`. -/
-def capturedName (ns : String) (declared : List String) (code : String) : Option String :=
-  if (ns.splitOn ".").getLast? != some "Go" then none else
-  let inName (c : Char) := c.isAlphanum || c == '_' || c == '\'' || c == '.'
-  declared.find? fun n =>
-    let parts := code.splitOn s!"Go.{n}"
-    (parts.zip (parts.drop 1)).any fun (before, rest) =>
-      !before.toList.getLast?.any inName && !rest.toList.head?.any fun c => inName c && c != '.'
-
-/-- `name`, a name that the output takes from Lean, as `full` when a field of
-the structure that is being written or a type of the package has the name
-`head`. It would capture the name. -/
-def outside (head name : String) (full : String := "_root_." ++ name) : TM String := do
-  let s ← get
-  return if s.hidden.contains head || s.pkg.types.any (·.name == head) then full else name
-
 /-- The Lean type for `t`. `State` is the state type of the current function, for
 interface types. -/
 partial def leanType (t : Ty) : TM String := do
@@ -568,8 +651,8 @@ partial def leanType (t : Ty) : TM String := do
   | .bool => outside "Bool" "Bool"
   | .string => outside "String" "String"
   | .byte => outside "UInt8" "UInt8"
-  | .error => outside "Go" "Go.error" "_root_.tolean.Go.error"
-  | .context => outside "Go" "Go.Context" "_root_.tolean.Go.Context"
+  | .error => model "Go.error" (head := "Go")
+  | .context => model "Go.Context" (head := "Go")
   | .slice e => return s!"({← outside "List" "List"} {← leanType e})"
   | .array n e => return s!"({← outside "Vector" "Vector"} {← leanType e} {n})"
   | .localMap k v =>
@@ -1056,12 +1139,13 @@ def constFold? (e : Expr) : TM (Option (String × Ty)) := do
   for n in leaves do
     if (← lookupLocal n).isSome then return none
     unless (st.goConsts.lookup n) matches some (_, .int _) do return none
+  let int ← outside "Int" "Int"
   match Eval.constExpr st.goNames st.goTypes st.goConsts none e with
   | some (.int n, t) =>
     let ty ← match t with
       | some t => resolveType (.ident e.span t)
       | none => pure .int
-    return some (if n < 0 then s!"({n} : Int)" else toString n, ty)
+    return some (if n < 0 then s!"({n} : {int})" else toString n, ty)
   | some (.bool b, _) => return some (toString b, .bool)
   | _ => fail e.span "this constant expression is not supported"
 
@@ -1082,7 +1166,7 @@ def localArithmetic (s : Span) (ty : Ty) (a op b : String) : TM String := do
   | .string =>
     unless op == "+=" do fail s s!"the operator '{op}' is not supported on strings"
     return s!"{a} ++ {b}"
-  | _ => return s!"Go.wrap64 ({a} {sym} {b})"
+  | _ => return s!"{← model "Go.wrap64"} ({a} {sym} {b})"
 
 /-- The expression inside its parentheses. -/
 def unparen : Expr → Expr
@@ -1624,7 +1708,7 @@ private def formatSteps (transExpr : Expr → TM (String × Ty)) :
           unless (← underlying it) == .int do fail pos "the low bound must be an integer"
           panicStep pos st.panicKinds .sliceOutOfRange
           -- The suffix can start inside a UTF-8 sequence. Check its byte length only.
-          return [s!"(← _root_.tolean.Go.checkedSuffix (_root_.tolean.Go.bytes {str}) {i})"]
+          return [s!"(← {← model "Go.checkedSuffix"} ({← model "Go.bytes"} {str}) {i})"]
     if let .call pos (.selector _ obj "Error") [] false := arg then
       if let .call _ callee _ _ := unparen obj then
         if (← stdCallee callee) == some "errors.New" then
@@ -1633,7 +1717,7 @@ private def formatSteps (transExpr : Expr → TM (String × Ty)) :
         if ← builtin "error" then
           set after
           panicStep pos st.panicKinds .nilDereference
-          return [s!"(← _root_.tolean.Go.checkError {err})"]
+          return [s!"(← {← model "Go.checkError"} {err})"]
     let (value, t) ← transExpr arg
     if nested && !(← plainFormatType 64 t) then
       fail arg.span "formatting this argument could call a user method"
@@ -1651,7 +1735,7 @@ private def transConversion (transExpr : Expr → TM (String × Ty)) (s : Span)
     match ← underlying source with
     | .slice _ =>
       panicStep s before .sliceToArray
-      return (s!"(← _root_.tolean.Go.checkedArray {n} {x})", target)
+      return (s!"(← {← model "Go.checkedArray"} {n} {x})", target)
     | .array .. => pure ()
     | _ => fail s "expected a slice or array"
   return (s!"({x} : {← leanType target})", target)
@@ -1726,7 +1810,7 @@ partial def transExpr (e : Expr) : TM (String × Ty) := do
     let (i, it) ← transExpr a
     unless (← underlying it) == .int do fail s "the low bound must be an integer"
     panicStep s before .sliceOutOfRange
-    return (s!"(← _root_.tolean.Go.checkedSuffix {xs} {i})", t)
+    return (s!"(← {← model "Go.checkedSuffix"} {xs} {i})", t)
   | .index s obj key => do
     let before := (← get).panicKinds
     let some m ← mapPlace? obj | do
@@ -1736,7 +1820,7 @@ partial def transExpr (e : Expr) : TM (String × Ty) := do
       unless (← underlying it) == .int do fail key.span "an index must be an int"
       if (← get).formatArg && kind == .string then
         panicStep s before .indexOutOfRange
-        return (s!"(← _root_.tolean.Go.checkedByte {xs} {i}).toNat.toUInt8", .byte)
+        return (s!"(← {← model "Go.checkedByte"} {xs} {i}).toNat.toUInt8", .byte)
       let (xs, elem) ← match kind with
         | .slice elem => pure (xs, elem)
         | .array _ elem => pure (s!"(_root_.Vector.toList {xs})", elem)
@@ -1752,7 +1836,7 @@ partial def transExpr (e : Expr) : TM (String × Ty) := do
     | "!" => return (s!"(!{x})", .bool)
     | "-" =>
       if (← underlying t) == .byte then return (s!"(-{x})", t)
-      return (s!"(Go.wrap64 (-{x}))", t)
+      return (s!"({← model "Go.wrap64"} (-{x}))", t)
     | _ => fail s s!"the operator '{op}' is not supported"
   | .binary s op lhs rhs => do
     if let some folded ← constFold? e then return folded
@@ -1767,8 +1851,9 @@ partial def transExpr (e : Expr) : TM (String × Ty) := do
       let inRhs := (← get).steps > steps
       modify fun st => { st with panicKinds := left ++ st.panicKinds }
       -- An inner `do` keeps the right operand from running early.
-      if inRhs && op == "&&" then return (s!"(← (if {a} then (do return {b}) else pure false))", .bool)
-      if inRhs then return (s!"(← (if {a} then pure true else (do return {b})))", .bool)
+      if inRhs && op == "&&" then
+        return (s!"(← (if {a} then (do return {b}) else {← pureName} false))", .bool)
+      if inRhs then return (s!"(← (if {a} then {← pureName} true else (do return {b})))", .bool)
       return (s!"({a} {op} {b})", .bool)
     if (← get).formatArg && ["<<", ">>", "/", "%"].contains op then
       let shift := op == "<<" || op == ">>"
@@ -1785,12 +1870,12 @@ partial def transExpr (e : Expr) : TM (String × Ty) := do
         return code
       if shift then
         panicStep s before .negativeShift
-        return (← narrow s!"(← _root_.tolean.Go.checkedShift {op == "<<"} {a} {b})", ta)
+        return (← narrow s!"(← {← model "Go.checkedShift"} {op == "<<"} {a} {b})", ta)
       let fn := if op == "/" then "_root_.Int.tdiv" else "_root_.Int.tmod"
       if let some (n, _) ← constFold? rhs then
-        if n != "0" then return (← narrow s!"(_root_.tolean.Go.wrap64 ({fn} {a} {b}))", result)
+        if n != "0" then return (← narrow s!"({← model "Go.wrap64"} ({fn} {a} {b}))", result)
       panicStep s before .divideByZero
-      return (← narrow s!"(← _root_.tolean.Go.checkedDivision {fn} {a} {b})", result)
+      return (← narrow s!"(← {← model "Go.checkedDivision"} {fn} {a} {b})", result)
     if op == "==" || op == "!=" then equalityGuard s lhs rhs ta tb
     if op == "!=" && tb == .nil then return (s!"({a}).isSome", .bool)
     if op == "==" && tb == .nil then return (s!"({a}).isNone", .bool)
@@ -1809,7 +1894,7 @@ partial def transExpr (e : Expr) : TM (String × Ty) := do
         if (← underlying ta) == .byte then return (s!"({a} {op} {← byteOperand rhs b tb})", ta)
         if (← underlying tb) == .byte then return (s!"({← byteOperand lhs a ta} {op} {b})", tb)
         let result := if (← get).formatArg then (if ta == .int then tb else ta) else t
-        return (s!"(Go.wrap64 ({a} {op} {b}))", result)
+        return (s!"({← model "Go.wrap64"} ({a} {op} {b}))", result)
       | .string => if op == "+" then return (s!"({a} ++ {b})", t) else fail s "not supported"
       | _ => fail s s!"the operator '{op}' is not supported on this type"
     fail s s!"the operator '{op}' is not supported"
@@ -1845,7 +1930,7 @@ partial def transComposite (s : Span) (tyExpr : Expr) (elts : List Expr) : TM (S
     return (s!"({← zeroOf ty} : {← leanType ty})", ty)
   | .slice elem =>
     let items ← elts.mapM fun e => return (← transExpr e).1
-    return (s!"([{", ".intercalate items}] : List {← leanType elem})", ty)
+    return (s!"([{", ".intercalate items}] : {← outside "List" "List"} {← leanType elem})", ty)
   | .named tn =>
     let fields ← structFields tn
     let mut parts := #[]
@@ -1875,13 +1960,13 @@ partial def transPureCall (s : Span) (callee : Expr) (args : List Expr) : TM (St
         let needed := needed.flatten
         modify fun st => { st with formatArg := saved }
         let x := if needed.isEmpty then first else s!"({first}, {", ".intercalate needed}).1"
-        return (s!"({← outside "Go" "Go.errorf" "_root_.tolean.Go.errorf"} {x})", .error)
+        return (s!"({← model "Go.errorf" (head := "Go")} {x})", .error)
       fail s "only fmt.Errorf with a leading %w is supported"
     | _ => fail s "only fmt.Errorf with a leading %w is supported"
   | some "errors.New", _ =>
     match args with
     | [.lit ls .string raw] =>
-      let new ← outside "Go" "Go.errorsNew" "_root_.tolean.Go.errorsNew"
+      let new ← model "Go.errorsNew" (head := "Go")
       return (s!"({new} {(← stringValue ls raw).quote})", .error)
     | _ => fail s "errors.New takes a string literal"
   | _, .arrayType .. => transConversion transExpr s (← resolveType callee) args
@@ -1965,7 +2050,7 @@ partial def transPureCall (s : Span) (callee : Expr) (args : List Expr) : TM (St
           unless elem.params.isEmpty do fail s "the zero value of a type parameter is not supported"
           let zero := s!"({← zeroOf elem} : {← leanType elem})"
           if (n matches .lit ..) || (isLen n && (← builtin "len")) then
-            return (s!"(_root_.List.replicate ({len} : Int).toNat {zero})", ty)
+            return (s!"(_root_.List.replicate ({len} : {← outside "Int" "Int"}).toNat {zero})", ty)
           panicStep s before .makeSliceSize
           return (s!"(← _root_.tolean.Go.makeSlice {len} {zero})", ty)
         | _ => fail s "only make([]T, n) and make([]T, 0, …) are supported"
@@ -1979,7 +2064,7 @@ partial def transPureCall (s : Span) (callee : Expr) (args : List Expr) : TM (St
         if (← underlying ty) matches .array .. then
           fail s "the array length operand could contain a function call"
         if (← underlying ty) == .string then return (s!"(_root_.tolean.Go.byteLen {x})", .int)
-        return (s!"(Int.ofNat ({x}).length)", .int)
+        return (s!"({← outside "Int" "Int.ofNat"} ({x}).length)", .int)
       fail s s!"unknown function '{name}'"
   | _, .selector _ obj method =>
     -- A receiver, like an argument, is evaluated before the method runs.
@@ -2639,7 +2724,7 @@ def transUpdateCall? (depth : Nat) (e : Expr) : TM (Option (List String × List 
     if (← get).panicking.contains name then fail s s!"'{name}' can panic, so it cannot take a local struct"
     let results ← resultTypes f
     if ← results.anyM isIface then fail s s!"'{name}' returns an interface value"
-    let action := s!"Id.run ((_root_.{(← get).ns}.{leanName name} {" ".intercalate argStrs.toList}).run {l.lean})"
+    let action := s!"{← outside "Id" "Id.run"} ((_root_.{(← get).ns}.{leanName name} {" ".intercalate argStrs.toList}).run {l.lean})"
     bind l action results true
   | _ => return none
 
@@ -2722,7 +2807,7 @@ def writeElement (depth : Nat) (s : Span) (target value : Expr) (compound : Bool
   let index ← freshName "index"
   let element ← freshName "element"
   return [indent depth s!"let {val} : {← leanType ty} := {v}",
-    indent depth s!"let {index} : Int := {k}",
+    indent depth s!"let {index} : {← outside "Int" "Int"} := {k}",
     indent depth s!"let {element} ← _root_.tolean.Go.index {l.lean} {index}",
     indent depth s!"{l.lean} := (← _root_.tolean.Go.indexSet {l.lean} {index} {withField element path val})"]
 
@@ -2798,7 +2883,8 @@ partial def transBlock (mode : Mode) (depth : Nat) (body : Stmt) (ifSpan : Optio
     | other => transStmt mode depth other
   if moved then modify fun s => { s with scopes := s.scopes.modifyHead fun ls => ls.drop (ls.length - before) }
   else popScope
-  return if lines.isEmpty then [indent depth "pure ()"] else lines
+  let unit := s!"{← pureName} ()"
+  return if lines.isEmpty then [indent depth unit] else lines
 
 partial def transReturn (mode : Mode) (depth : Nat) (s : Span) (results : List Expr) :
     TM (List String) := do
@@ -2921,7 +3007,8 @@ partial def transStmt (mode : Mode) (depth : Nat) (st : Stmt) : TM (List String)
       pushScope
       let bodyLines ← transStmts mode (d + 1) (← clauseBody body)
       popScope
-      lines := lines ++ (if bodyLines.isEmpty then [indent (d + 1) "pure ()"] else bodyLines)
+      let unit := s!"{← pureName} ()"
+      lines := lines ++ (if bodyLines.isEmpty then [indent (d + 1) unit] else bodyLines)
       lines := lines ++ [indent d "else"]
       d := d + 1
     match dflt with
@@ -2929,8 +3016,9 @@ partial def transStmt (mode : Mode) (depth : Nat) (st : Stmt) : TM (List String)
       pushScope
       let bodyLines ← transStmts mode d (← clauseBody body)
       popScope
-      lines := lines ++ (if bodyLines.isEmpty then [indent d "pure ()"] else bodyLines)
-    | none => lines := lines ++ [indent d "pure ()"]
+      let unit := s!"{← pureName} ()"
+      lines := lines ++ (if bodyLines.isEmpty then [indent d unit] else bodyLines)
+    | none => lines := lines ++ [indent d s!"{← pureName} ()"]
     popScope
     return lines
   | .range s op key value iterable body =>
@@ -3219,12 +3307,13 @@ partial def transRange (mode : Mode) (depth : Nat) (s : Span) (op : Option Strin
     if st.inEffectful then s!"\{{st.stateVar} : Type} " else ""
   let fixedParams ← fixed.toList.mapM fun l => do return s!"({l.lean} : {← leanType l.ty})"
   let unitTy ← leanType (.tuple [])
-  let header := s!"def {loopName} {sigmaBinder}{" ".intercalate fixedParams} :\n    Int → List {← leanType elemTy} → " ++
+  let header := s!"def {loopName} {sigmaBinder}{" ".intercalate fixedParams} :\n    {← outside "Int" "Int"} → {← outside "List" "List"} {← leanType elemTy} → " ++
     String.join (← written.toList.mapM fun l => do return s!"{← leanType l.ty} → ") ++
-    s!"{monad} (Sum {if written.isEmpty then unitTy else writtenTy} {resTy})"
+    s!"{monad} ({← outside "Sum" "Sum"} {if written.isEmpty then unitTy else writtenTy} {resTy})"
   let ws := written.toList.map (·.lean)
-  let nilCase := if ws.isEmpty then indent 1 s!"| _, [] => pure (.inl ())" else
-    indent 1 s!"| _, [], {", ".intercalate ws} => pure (.inl {tupleOf ws})"
+  let pure_ ← pureName
+  let nilCase := if ws.isEmpty then indent 1 s!"| _, [] => {pure_} (.inl ())" else
+    indent 1 s!"| _, [], {", ".intercalate ws} => {pure_} (.inl {tupleOf ws})"
   let consHead := indent 1 s!"| {idx}, {elem} :: {restName}{String.join (ws.map (", " ++ ·))} => do"
   let rebinds := ws.map fun w => indent 2 s!"let mut {w} := {w}"
   let defText := loopElaborator 2 bodyLines ++ "\n".intercalate ([header, nilCase, consHead] ++ rebinds ++ bodyLines ++ tail)
@@ -3241,7 +3330,7 @@ partial def transRange (mode : Mode) (depth : Nat) (s : Span) (op : Option Strin
   lines := lines ++ [indent depth s!"| .inl {tupleOf fresh} =>"]
   for (w, f) in ws.zip fresh do
     lines := lines ++ [indent (depth + 1) s!"{w} := {f}"]
-  if ws.isEmpty then lines := lines ++ [indent (depth + 1) "pure ()"]
+  if ws.isEmpty then lines := lines ++ [indent (depth + 1) s!"{← pureName} ()"]
   return lines
 
 end
@@ -3313,9 +3402,10 @@ def transValue (v : ValueDef) (known : Option (Option Expr × Eval.Val) := none)
   -- `iota`, one that repeats the spec before it, or one from other
   -- constants: its value, with the type of its spec.
   if v.keyword == "const" then
+    let int ← outside "Int" "Int"
     if let some (te, val) := known then
       let lit? : Option (String × Ty) := match val with
-        | .int n => some (if n < 0 then s!"({n} : Int)" else toString n, .int)
+        | .int n => some (if n < 0 then s!"({n} : {int})" else toString n, .int)
         | .bool b => some (toString b, .bool)
         | .str s => some (s.quote, .string)
         | _ => none
@@ -3331,7 +3421,7 @@ def transValue (v : ValueDef) (known : Option (Option Expr × Eval.Val) := none)
     let t ← resolveType te
     return s!"def {leanName v.name} : {← leanType t} := {← zeroOf t}"
   if let some text ← sentinelText? v then
-    return s!"def {leanName v.name} : Go.error := (Go.errorNamed {v.name.quote} {text.quote})"
+    return s!"def {leanName v.name} : {← model "Go.error"} := ({← model "Go.errorNamed"} {v.name.quote} {text.quote})"
   if let .call _ (.selector _ (.ident _ q) "New") _ _ := value then
     unless (← get).pkg.importsAs v.file q "errors" do
       fail v.span s!"'{v.name}' calls {q}.New, which is not errors.New of the standard library"
@@ -3419,7 +3509,8 @@ def transFunc (f : FuncDef) : TM String := do
   let changed := (← get).changed
   if !changed.isEmpty && results.isEmpty && !exits f.body then
     lines := lines ++ [indent 1 s!"return {tupleOf (changed.map (·.lean))}"]
-  let open_ := if isEff || isPanic then "do" else "Id.run do"
+  let idRun ← outside "Id" "Id.run"
+  let open_ := if isEff || isPanic then "do" else s!"{idRun} do"
   let name := match f.recv with
     | some (_, t) => s!"{leanName t}.{leanName (f.name.drop (t.length + 1)).toString}"
     | none => leanName f.name
@@ -3619,7 +3710,9 @@ def translatePkg (pkg : Pkg) (cfg : Config) (ns : String) (sources : List String
           panicking := panicking ++ [f.name]
     return panicking
   let panicking := grow (pure.filter (·.2.panics) |>.map (·.2.name))
-  let names : tolean.IR.Names := { clashes := (Eval.program decls).names }
+  let (components, _) ← parseNamespace ns
+  let capturedWith := fun methods => capturedModelNames pkg cfg components [components] (some methods)
+  let captured := capturedWith []
   -- When the proved path passes the package-level variables that change, a
   -- function that it leaves out may not use one, or call a function that does.
   -- When it leaves out every function that uses them, the string translation
@@ -3690,7 +3783,14 @@ def translatePkg (pkg : Pkg) (cfg : Config) (ns : String) (sources : List String
         values.map (fun v => (v.file, v.name, v.span)) do
       if outputNames.contains name then
         throw s!"{file}:{span.start.line}:{span.start.col}: the output uses the name '{name}', so a package-level '{name}' is not supported here"
+  -- A declaration with a full name of the model cannot be in one environment
+  -- with it, and no form of a reference helps.
+  for d in declaredNames pkg cfg components (some []) do
+    if modelDeclarations.contains d then
+      throw s!"the output would declare '{".".intercalate d}', which the model of tolean declares; use another namespace"
   let run : TM String := do
+    let names : tolean.IR.Names :=
+      { clashes := (Eval.program decls).names ++ (← get).captured }
     -- Functions and variables first, so the interface methods they call are
     -- known. Each comes after those that it uses. Go initializes the
     -- variables in the order of their dependencies (Go specification,
@@ -3718,6 +3818,7 @@ def translatePkg (pkg : Pkg) (cfg : Config) (ns : String) (sources : List String
         -- A local with the name of a type of the package would capture the
         -- type, and the functions in the type's namespace.
         let captured := f.declares.any fun x => pkg.types.any (·.name == x)
+        let names := { names with clashes := names.clashes ++ f.declares.filter shadowable.contains }
         texts := texts.push (methodMark pkg f ++ tolean.IR.Decl.print
           (if captured then { names with namespacePrefix := s!"_root_.{ns}." } else names) d)
       | none =>
@@ -3738,15 +3839,12 @@ def translatePkg (pkg : Pkg) (cfg : Config) (ns : String) (sources : List String
       typeTexts := typeTexts.push (← transType td)
     let header := s!"-- Generated by tolean from {", ".intercalate sources}. Do not edit.\n" ++
       "import tolean.Go.Spec.Basic\n\nset_option linter.unusedVariables false\n\n" ++
-      s!"namespace {ns}\n\nopen tolean\n\n"
+      s!"namespace {ns}\n\n{openModel (← get).captured}\n\n"
     let code := "\n\n".intercalate (typeTexts.toList ++ texts.toList)
-    if let some n := capturedName ns (pkg.funcs.map (·.name) ++ pkg.values.map (·.name) ++
-        pkg.types.map (·.name)) code then
-      throw s!"'{n}' of this package would take the place of 'Go.{n}' of tolean in the namespace '{ns}'; use another namespace"
     return header ++ code ++ s!"\n\nend {ns}\n"
   let stateVar := ("State" :: (List.range 1000).map (s!"State{· + 1}")).find? (!idents.contains ·)
   let init : TState := {
-    pkg, ns, cfg, effectful, panicking
+    pkg, ns, cfg, effectful, panicking, captured
     goConsts := Eval.constEnv (Eval.packageConsts prog.names prog.types [] decls)
     goNames := prog.names
     goTypes := prog.types
@@ -3759,10 +3857,12 @@ def translatePkg (pkg : Pkg) (cfg : Config) (ns : String) (sources : List String
   -- A struct that stands for an interface needs every method that the code
   -- calls, and a later function can call more of them.
   -- A function that indexes a slice can panic, and so can its callers.
-  if !final.adapts && final.indexes.isEmpty then return text
+  -- A method of an interface that the output declares can capture a name.
+  let captured := capturedWith final.methods
+  if !final.adapts && final.indexes.isEmpty && captured == init.captured then return text
   let methods := if final.adapts then final.methods else []
   let panicking := grow (panicking ++ final.indexes.eraseDups)
-  return (← run.run { init with methods, panicking }).1
+  return (← run.run { init with methods, panicking, captured }).1
 
 /-- The names that Go declares outside every package. -/
 def predeclared : List String :=
@@ -3774,10 +3874,12 @@ def predeclared : List String :=
 
 /-- Translate the Go files `files` (path and source) of one package. -/
 def translate (files : List (String × String)) (cfg : Config) (ns : String) : Except String String := do
+  let (_, ns) ← parseNamespace ns
+  let cfg := cfg.goNames
   let mut parsed := []
   let mut deferred := []
   for (path, src) in files do
-    let tokens ← (lex src).mapError (·.render path)
+    let tokens ← (lexGo src).mapError (·.render path)
     match Parse.parseFile.run { tokens, deferred := some [] } with
     | .ok f st =>
       parsed := parsed ++ [(path, f)]
@@ -3814,7 +3916,7 @@ def translate (files : List (String × String)) (cfg : Config) (ns : String) : E
       !names.contains (owner ++ n)
     | _ => true })
   -- Every identifier in the package, so the state type parameter avoids them.
-  let idents := files.flatMap fun (_, src) => match lex src with
+  let idents := files.flatMap fun (_, src) => match lexGo src with
     | .ok tokens => tokens.toList.filterMap fun (t : Token) => match t.kind with
       | .ident name => some name
       | _ => none
@@ -3825,7 +3927,7 @@ def translate (files : List (String × String)) (cfg : Config) (ns : String) : E
 /-- The exported top-level functions of a package: the default roots. -/
 def exportedFunctions (files : List (String × String)) : Except String (List String) := do
   let parsed ← files.mapM fun (path, src) =>
-    match parse src with
+    match parseGo src with
     | .ok f => .ok (path, f)
     | .error e => .error (e.render path)
   let pkg ← readPkg parsed
