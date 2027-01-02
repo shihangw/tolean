@@ -106,8 +106,23 @@ abbrev Decl := tolean.IR.Decl TyExt ExprExt
 /-- The Lean names the output uses, with their full names from the root. -/
 def leanNames : List (String × String) := tolean.IR.leanNames ++ [("Go", "tolean.Go")]
 
-/-- Write the Lean name `name` (or `name.rest`), from the root when the
-package declares the same name. -/
+/-- The dotted names that would not reach the model or Lean from one of the
+namespaces `writing`, because the output declares one of `declared`. Each
+name is a list of its components. Lean reads a name from the current
+namespace outwards, so in a namespace that ends in `Go` a function `wrap64` of
+the package takes the place of `Go.wrap64`, and in `Acme.Int` a function `tdiv`
+takes the place of `Int.tdiv`. A name of one part is not listed: the
+translation refuses such a declaration, writes the name from the root, or
+declares it `protected`. -/
+def capturedNames (writing declared : List (List String)) : List String :=
+  (writing.flatMap fun w =>
+    (List.range (w.length + 1)).flatMap fun k =>
+      declared.filterMap fun d =>
+        if (w.take k).isPrefixOf d && k + 1 < d.length then some (".".intercalate (d.drop k))
+        else none).eraseDups
+
+/-- Write a Lean name, from the root when the package declares the same name
+(`capturedNames`). -/
 def leanName (names : tolean.IR.Names) (name : String) : String :=
   tolean.IR.leanNameIn leanNames names name
 

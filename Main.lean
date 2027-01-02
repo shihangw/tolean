@@ -167,13 +167,14 @@ removes a certificate that a former run wrote. -/
 def certifyGoAfterTranslate (cfg : Go.Translate.Config) (sources : List (String × String))
     (output ns : String) : IO UInt32 := do
   let path := certPath output
-  match Go.Certify.certify sources cfg ns ns (ns ++ "Cert") with
+  let certNs := Go.Translate.certNamespace ns
+  match Go.Certify.certify sources cfg ns ns certNs with
   | .ok c =>
     IO.FS.writeFile path c.text
     for (name, reason) in c.skipped do
       IO.eprintln s!"{name}: no theorem: {reason}"
-    Chain.recordCertificate (output ++ ".chain.json") path (ns ++ "Cert") (ns ++ "Cert")
-      (c.covered.map fun f => (f, s!"{ns}Cert.{f}_cert")) c.all (parserProved := false)
+    Chain.recordCertificate (output ++ ".chain.json") path certNs certNs
+      (c.covered.map fun f => (f, s!"{certNs}.{f}_cert")) c.all (parserProved := false)
       (semantics := Go.Certify.semantics) (storeEntries := c.storeEntries)
     return 0
   | .error message =>
@@ -192,6 +193,11 @@ partial def translateGo (cfg : Go.Translate.Config) (certify : Bool := false) :
     translateGo { cfg with erasePackages := cfg.erasePackages ++ [p] } certify rest
   | output :: ns :: files@(_ :: _) => do
     let sources ← files.mapM fun (path : String) => do return (path, ← IO.FS.readFile path)
+    let ns ← match Go.Translate.parseNamespace ns with
+      | .ok (_, ns) => pure ns
+      | .error message =>
+        IO.eprintln message
+        return 1
     match Go.Translate.translate sources cfg ns with
     | .ok lean =>
       IO.FS.writeFile output lean
