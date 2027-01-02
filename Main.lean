@@ -201,6 +201,7 @@ partial def translateGo (cfg : Go.Translate.Config) (certify : Bool := false) :
     match Go.Translate.translate sources cfg ns with
     | .ok lean =>
       IO.FS.writeFile output lean
+      for note in Chain.assumptions lean do IO.eprintln s!"warning: tolean {note}"
       Chain.emit "go" none files output ns
       if certify then return ← certifyGoAfterTranslate cfg sources output ns
       return 0
