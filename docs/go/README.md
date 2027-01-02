@@ -214,7 +214,8 @@ Go values. Review it with care.
   Tolean refuses calls in the condition or range, and an index or division
   on the right of an erased assignment, because these could panic. It also
   refuses a condition that compares two variables, because Go can panic when
-  it compares two interface values.
+  it compares two interface values. An argument passed to an erased
+  parameter must also be safe to leave out.
 
 `tests/go/check` also translates each package in `corpus/translate/*/` with
 the options in its `args` file. The result must equal the committed `.lean`
@@ -535,6 +536,18 @@ struct fields or slices stay refused, because Go compares errors by
 identity, which the model leaves out. The
 [decision record](../decisions/2026-12-05-go-errors.md) gives the details,
 and the corpus package `errs` shows the output.
+
+The string translation accepts extra arguments after the error in
+`fmt.Errorf`. Go evaluates them before the call even though the model does
+not keep their values. The output keeps checks that can panic and calls
+that affect the state. It leaves out arguments that do neither. If Tolean
+cannot express a check or an effect, or if the order that Go leaves open
+could change the result, it refuses the call.
+
+Neither translation runs the formatter. The model records the first wrapped
+error, not the message or further wraps. It does not cover code that
+formatting itself can run, such as a user-defined `Error`, `String` or
+`Format` method.
 
 The string translation also accepts a comparison of an error with a
 package-level variable that `errors.New` initializes, such as

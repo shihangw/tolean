@@ -80,6 +80,17 @@ def sliceLen {α : Type _} (xs : List α) : Int := xs.length
 first (`sliceFault`). -/
 def sliceAt {α : Type _} (xs : List α) (i : Int) (z : α) : α := xs.getD i.toNat z
 
+/-- Integer division or remainder (Go specification, "Integer operators").
+The caller passes `Int.tdiv` or `Int.tmod`. Go panics for a zero divisor. -/
+def checkedDivision {m : Type → Type} [Monad m] [MonadExceptOf Panic m]
+    (op : Int → Int → Int) (a b : Int) : m Int :=
+  if b == 0 then throw Panic.divideByZero else pure (wrap64 (op a b))
+
+/-- `s[i]` as a step that can panic (Go specification, "Index expressions"). -/
+def checkedByte {m : Type → Type} [Monad m] [MonadExceptOf Panic m]
+    (s : String) (i : Int) : m Int :=
+  if let some p := indexFault s i then throw p else pure (byteAt s i)
+
 /-- `xs[i] = v` on a slice: the list with `v` at index `i`. An index out of
 range leaves the list as it is, and the translation tests the index first
 (`sliceFault`). -/

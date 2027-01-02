@@ -163,14 +163,17 @@ structure TState where
   shared : List String := []
   /-- The Go name of the function being written. -/
   current : String := ""
-  /-- The functions whose own code reads or writes an element, so that they
-  can panic. -/
+  /-- Functions whose own code checks for a panic, such as at an index. -/
   indexes : List String := []
   /-- The kinds of the panics that the operands of the statement so far can
   cause, without those of calls. -/
   panicKinds : List Panic := []
   /-- The statement so far holds a call that can panic. -/
   sawCall : Bool := false
+  /-- A trailing argument of fmt.Errorf. The output drops only its value. -/
+  formatArg : Bool := false
+  /-- The number of expression steps that need a monadic bind. -/
+  steps : Nat := 0
   /-- The package's constants as `Eval.constExpr` reads them, with the names
   and type names that the package declares. -/
   goConsts : List (String × Option String × Eval.Val) := []
@@ -958,11 +961,26 @@ def guardAppending (f : FuncDef) (args : List Expr) : TM Unit := do
       unless Uses.isNewSlice a do
         fail a.span s!"'{f.name}' appends to this argument, and another name can share its array, so the argument must be a new slice"
 
+/-- An argument of an erased type still runs before the call. Permit a
+fresh log with inert fields as well as an existing one. -/
+private def erasedArg : Expr → Bool
+  | .paren _ e => erasedArg e
+  | .unary _ "&" (.ident ..) => true
+  | .unary _ "&" (.composite _ (some (.ident ..)) fields)
+  | .composite _ (some (.ident ..)) fields => fields.all fun
+      | .keyValue _ (.ident ..) v => Uses.isTotal v
+      | v => Uses.isTotal v
+  | a => Uses.isTotal a
+
 /-- The checks for every call of a function or method of the package,
 whichever way the output writes the call. -/
 def guardCall (s : Span) (f : FuncDef) (args : List Expr) : TM Unit := do
   mustFollow s f.name
   guardAppending f args
+  unless (← get).cfg.eraseTypes.isEmpty do
+    for ((_, ty), a) in f.params.zip args do
+      if !erasedArg a && (← paramType f ty) == .erased then
+        fail a.span "an erased argument could panic or have effects"
 
 def builtin (n : String) : TM Bool := do
   let pkg := (← get).pkg
@@ -1020,7 +1038,7 @@ def panicStep (s : Span) (before : List Panic) (kind : Panic) : TM Unit := do
   if st.sawCall then fail s "an index and a call that can panic need separate statements"
   if before.any (· != kind) then
     fail s Pure.orderRefusal
-  modify fun st => { st with panicKinds := kind :: st.panicKinds, indexes := st.current :: st.indexes }
+  modify fun st => { st with steps := st.steps + 1, panicKinds := kind :: st.panicKinds, indexes := st.current :: st.indexes }
 
 /-- A named function, or a function parameter, where a function of type `t`
 stands. The output type is a pure function, so a function that has effects,
@@ -1086,10 +1104,58 @@ def localArithmetic (s : Span) (ty : Ty) (a op b : String) : TM String := do
     return s!"{a} ++ {b}"
   | _ => return s!"Go.wrap64 ({a} {sym} {b})"
 
+/-- A call with effects: a method on an interface value, or a function with
+effects. Returns the Lean action and its result types. -/
+private def effectCallWith (transExpr : Expr → TM (String × Ty)) (e : Expr) : TM (Option (String × List Ty)) := do
+  if let .call _ (.ident _ name) _ _ := e then
+    if (← lookupLocal name).isSome then return none
+  match e with
+  | .call s (.selector _ (.ident _ obj) method) args _ =>
+    match ← lookupLocal obj with
+    | some l =>
+      if ← isIface l.ty then
+        let .named iface := l.ty | return none
+        match ← ifaceMethod iface method with
+        | some (_, results) =>
+          modify fun st => if st.methods.contains (iface, method) then st
+            else { st with methods := st.methods ++ [(iface, method)] }
+          let argStrs ← args.mapM fun a => do return (← transExpr a).1
+          return some (s!"{l.lean}.{leanName method} {" ".intercalate argStrs}", results)
+        | none => fail s s!"'{iface}' has no method '{method}'"
+      return none
+    | none => return none
+  | .call _ (.ident _ name) args _ =>
+    if !(← get).effectful.contains name then return none
+    unless (← get).inEffectful do
+      fail e.span "an interface argument must be a pointer to a local struct"
+    let some f := (← get).pkg.funcs.find? (·.name == name) | return none
+    unless f.typeParams.isEmpty do fail e.span "a generic function with effects is not supported"
+    guardCall e.span f args
+    let mut argStrs := #[]
+    for ((_, pty), a) in f.params.zip args do
+      if (← paramType f pty) == .erased then continue
+      argStrs := argStrs.push (← transExpr a).1
+    let results ← resultTypes f
+    return some (s!"{leanName name} {" ".intercalate argStrs.toList}", results)
+  | _ => return none
+
+/-- Discard an inert argument even when there is no Lean expression for
+its value. Check that a built-in name does not stand for a local call. -/
+private def inertFormatArg (e : Expr) : TM Bool := do
+  if Uses.isTotal e then return true
+  match e with
+  | .call _ (.ident _ n) args false =>
+    if ["len", "cap", "min", "max", "int", "int64", "uint8", "byte", "string"].contains n &&
+        args.all Uses.isTotal then builtin n else return false
+  | .selector _ (.ident _ q) _ =>
+    let st ← get
+    return (← lookupLocal q).isNone && ((st.pkg.imports.lookup st.file).getD []).any (·.1 == q)
+  | _ => return false
+
 mutual
 
-/-- A pure expression, and its type. Calls with effects are refused here;
-statements bind them first. -/
+/-- An expression and its type. Statements bind calls with effects, except
+inside a trailing format argument, which keeps the action but not its value. -/
 partial def transExpr (e : Expr) : TM (String × Ty) := do
   match e with
   | .ident s n =>
@@ -1147,9 +1213,13 @@ partial def transExpr (e : Expr) : TM (String × Ty) := do
     let before := (← get).panicKinds
     let some m ← mapPlace? obj | do
       let (xs, t) ← transExpr obj
-      let .slice elem ← underlying t | fail s "this expression is not supported"
+      let kind ← underlying t
       let (i, it) ← transExpr key
       unless (← underlying it) == .int do fail key.span "an index must be an int"
+      if (← get).formatArg && kind == .string then
+        panicStep s before .indexOutOfRange
+        return (s!"(← _root_.tolean.Go.checkedByte {xs} {i}).toNat.toUInt8", .byte)
+      let .slice elem := kind | fail s "this expression is not supported"
       panicStep s before .indexOutOfRange
       return (s!"(← _root_.tolean.Go.index {xs} {i})", elem)
     let k ← transExprAs key m.key
@@ -1176,14 +1246,23 @@ partial def transExpr (e : Expr) : TM (String × Ty) := do
     let left := (← get).panicKinds
     -- The right operand of `&&` or `||` follows the left one.
     if op == "&&" || op == "||" then modify fun st => { st with panicKinds := before }
+    let steps := (← get).steps
     let (b, tb) ← transExpr rhs
     if op == "&&" || op == "||" then
-      let inRhs := (← get).panicKinds.length > before.length
+      let inRhs := (← get).steps > steps
       modify fun st => { st with panicKinds := left ++ st.panicKinds }
-      -- An inner `do` keeps an index in the right operand from running early.
+      -- An inner `do` keeps the right operand from running early.
       if inRhs && op == "&&" then return (s!"(← (if {a} then (do return {b}) else pure false))", .bool)
       if inRhs then return (s!"(← (if {a} then pure true else (do return {b})))", .bool)
       return (s!"({a} {op} {b})", .bool)
+    if (← get).formatArg && (op == "/" || op == "%") then
+      unless (← underlying ta) == .int && (← underlying tb) == .int do
+        fail s "only integer division is supported here"
+      let fn := if op == "/" then "_root_.Int.tdiv" else "_root_.Int.tmod"
+      if let some (n, _) ← constFold? rhs then
+        if n != "0" then return (s!"(Go.wrap64 ({fn} {a} {b}))", .int)
+      panicStep s before .divideByZero
+      return (s!"(← _root_.tolean.Go.checkedDivision {fn} {a} {b})", .int)
     if op == "==" || op == "!=" then equalityGuard s lhs rhs ta tb
     if op == "!=" && tb == .nil then return (s!"({a}).isSome", .bool)
     if op == "==" && tb == .nil then return (s!"({a}).isNone", .bool)
@@ -1209,6 +1288,11 @@ partial def transExpr (e : Expr) : TM (String × Ty) := do
   | .call s callee args spread =>
     if spread then fail s "passing a slice with '...' is not supported"
     let before := !(← get).panicKinds.isEmpty && !(← get).sawCall
+    if (← get).formatArg then
+      if let some (act, results) ← effectCallWith transExpr e then
+        if before then fail s Pure.orderRefusal
+        modify fun st => { st with sawCall := true, steps := st.steps + 1 }
+        return (s!"(← {act})", resultTy results)
     let (x, t) ← transPureCall s callee args
     if before && (← get).sawCall then fail s "an index and a call that can panic need separate statements"
     if t matches .pointer .. then fail s "a new pointer needs its own local"
@@ -1250,9 +1334,22 @@ partial def transPureCall (s : Span) (callee : Expr) (args : List Expr) : TM (St
   match ← stdCallee callee, callee with
   | some "fmt.Errorf", _ =>
     match args with
-    | .lit fs .string raw :: inner :: _ =>
+    | .lit fs .string raw :: inner :: rest =>
       if (← stringValue fs raw).startsWith "%w" then
-        let (x, _) ← transExpr inner
+        -- Go evaluates every argument before the call ("Calls", "Order of
+        -- evaluation"). The model keeps only the wrapped error. Take the
+        -- first field of a tuple so Lean binds the other actions after it.
+        let (first, _) ← transExpr inner
+        let saved := (← get).formatArg
+        modify fun st => { st with formatArg := true }
+        let mut needed := #[]
+        for arg in rest do
+          if ← inertFormatArg arg then continue
+          let steps := (← get).steps
+          let (value, _) ← transExpr arg
+          if (← get).steps > steps then needed := needed.push value
+        modify fun st => { st with formatArg := saved }
+        let x := if needed.isEmpty then first else s!"({first}, {", ".intercalate needed.toList}).1"
         return (s!"({← outside "Go" "Go.errorf" "_root_.tolean.Go.errorf"} {x})", .error)
       fail s "only fmt.Errorf with a leading %w is supported"
     | _ => fail s "only fmt.Errorf with a leading %w is supported"
@@ -1393,47 +1490,14 @@ partial def transArgs (s : Span) (f : FuncDef) (args : List Expr) :
       | .inr (a, t) => functionArg a (t.instantiate types))
   if (← get).panicking.contains f.name then
     if before then fail s "an index and a call that can panic need separate statements"
-    modify fun st => { st with sawCall := true }
+    modify fun st => { st with sawCall := true, steps := st.steps + 1 }
   return (texts, types)
 
 end
 
 /-! ## Effects and erasure -/
 
-/-- A call with effects: a method on an interface value, or a function with
-effects. Returns the Lean action and its result types. -/
-def transEffectCall? (e : Expr) : TM (Option (String × List Ty)) := do
-  if let .call _ (.ident _ name) _ _ := e then
-    if (← lookupLocal name).isSome then return none
-  match e with
-  | .call s (.selector _ (.ident _ obj) method) args _ =>
-    match ← lookupLocal obj with
-    | some l =>
-      if ← isIface l.ty then
-        let .named iface := l.ty | return none
-        match ← ifaceMethod iface method with
-        | some (_, results) =>
-          modify fun st => if st.methods.contains (iface, method) then st
-            else { st with methods := st.methods ++ [(iface, method)] }
-          let argStrs ← args.mapM fun a => do return (← transExpr a).1
-          return some (s!"{l.lean}.{leanName method} {" ".intercalate argStrs}", results)
-        | none => fail s s!"'{iface}' has no method '{method}'"
-      return none
-    | none => return none
-  | .call _ (.ident _ name) args _ =>
-    if !(← get).effectful.contains name then return none
-    unless (← get).inEffectful do
-      fail e.span "an interface argument must be a pointer to a local struct"
-    let some f := (← get).pkg.funcs.find? (·.name == name) | return none
-    unless f.typeParams.isEmpty do fail e.span "a generic function with effects is not supported"
-    guardCall e.span f args
-    let mut argStrs := #[]
-    for ((_, pty), a) in f.params.zip args do
-      if (← paramType f pty) == .erased then continue
-      argStrs := argStrs.push (← transExpr a).1
-    let results ← resultTypes f
-    return some (s!"{leanName name} {" ".intercalate argStrs.toList}", results)
-  | _ => return none
+def transEffectCall? (e : Expr) : TM (Option (String × List Ty)) := effectCallWith transExpr e
 
 /-- The names in an expression, except bare names passed as call arguments:
 an argument of an erased type is dropped from the call, not erased with it. -/
