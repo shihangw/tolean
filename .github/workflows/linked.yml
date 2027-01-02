@@ -1,10 +1,11 @@
-# When a pull request merges, this starts the workflow merge.yml in the private
-# repository shihangw/tolean-internal. That one merges the branch there with the
-# same name, which has the private cases for the pull request.
+# After a merge into main, this starts the workflow linked.yml in the private
+# repository shihangw/tolean-internal. That one merges the pull requests there
+# that are linked to the one that merged here. merge-linked.yml says how to link
+# two pull requests.
 #
 # It runs on the push to main, because the token is in an environment that only
-# main can use. A pull request from a fork has no branch there, so this skips it.
-name: private-merge
+# main can use.
+name: linked
 
 on:
   push:
@@ -16,7 +17,7 @@ permissions:
 
 jobs:
   start:
-    name: merge the private cases
+    name: merge the linked pull requests
     if: github.repository == 'shihangw/tolean'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -29,8 +30,8 @@ jobs:
           START_TOKEN: ${{ secrets.TOLEAN_INTERNAL_ACTION_TOKEN }}
         run: |
           gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/pulls" --jq '.[]
-            | select(.merged_at != null and .base.ref == "main")
-            | select(.head.repo.full_name == "shihangw/tolean") | .number' > pulls
+            | select(.merged_at != null and .base.ref == "main") | .number' > pulls
           while read -r pull; do
-            GH_TOKEN=$START_TOKEN gh workflow run merge.yml --repo shihangw/tolean-internal --ref main -f pull="$pull"
+            GH_TOKEN=$START_TOKEN gh workflow run linked.yml --repo shihangw/tolean-internal --ref main \
+              -f merged="$GITHUB_REPOSITORY#$pull"
           done < pulls
