@@ -219,6 +219,9 @@ Go values. Review it with care.
   pointer, even a nil one. Reading the pointer is safe, but reading through
   it is not. A fresh struct or a constructor with a single return can supply
   the argument when the arguments and fields have no effects and cannot panic.
+  For ordinary function and method calls, the output can also run checks in
+  the fields of an erased struct literal. It runs them at the argument's
+  position, even though it does not pass the struct.
 
 `tests/go/check` also translates each package in `corpus/translate/*/` with
 the options in its `args` file. The result must equal the committed `.lean`
@@ -550,9 +553,28 @@ could change the result, it refuses the call.
 For example, a conversion, a shift by a nonnegative constant or a division
 by a nonzero constant can disappear when its operands are safe. The same
 holds for selected library calls such as `strconv.Itoa` and `math.Sqrt`.
-For `strings.Repeat`, Tolean must also know that the count is nonnegative
-and the length fits an `int`. A nested `fmt.Sprint` or `fmt.Sprintf` needs
-operands that the formatter can print without calling user methods.
+`strconv.Itoa(xs[i])` keeps the index check, not the conversion.
+A nested `fmt.Sprint` or `fmt.Sprintf` needs operands that the formatter can
+print without calling user methods.
+
+Tolean accepts `strings.Split` and `strings.Fields` here. As with slices, the
+model assumes enough memory for the result. It puts further limits on calls
+that can multiply the size of the input:
+
+- `strings.Repeat` needs a nonnegative constant count. Above one, the input
+  must be a literal and the result must have fewer than 2³² bytes.
+- `strings.Join` accepts a literal slice of string literals and a literal
+  separator with the same bound, or at most one element. It also accepts
+  the result of `strings.Fields` with a separator of at most one byte.
+- `strings.Replace` accepts zero replacements, literal patterns that do not
+  increase the length, or literals whose worst-case result fits the bound.
+- `strconv.FormatFloat` needs a constant bit size of 32 or 64 and a constant
+  precision from −1 through 65536. Go panics on other bit sizes and uses the
+  precision to size a buffer.
+
+Tolean also refuses a discarded slice allocation with a known length or
+capacity of 2³² or more, and conversions from a slice to a named array.
+The latter need a length check even if no one uses the result.
 
 The checks include a negative shift count, a zero integer divisor, a low
 bound outside the length in `xs[i:]` and a call of `err.Error()` on a nil
