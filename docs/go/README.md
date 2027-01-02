@@ -557,24 +557,22 @@ holds for selected library calls such as `strconv.Itoa` and `math.Sqrt`.
 A nested `fmt.Sprint` or `fmt.Sprintf` needs operands that the formatter can
 print without calling user methods.
 
-Tolean accepts `strings.Split` and `strings.Fields` here. As with slices, the
-model assumes enough memory for the result. It puts further limits on calls
-that can multiply the size of the input:
+Tolean accepts `strings.Split`, `strings.Fields`, `strings.Join`,
+`strings.Replace` and `strings.ReplaceAll` here, and `strings.Repeat` with a
+constant count from 0 through 65535. Tolean assumes the length of each
+resulting string fits in a Go `int`. As with slices, the model assumes
+enough memory for the result.
 
-- `strings.Repeat` needs a nonnegative constant count. Above one, the input
-  must be a literal and the result must have fewer than 2³² bytes.
-- `strings.Join` accepts a literal slice of string literals and a literal
-  separator with the same bound, or at most one element. It also accepts
-  the result of `strings.Fields` with a separator of at most one byte.
-- `strings.Replace` accepts zero replacements, literal patterns that do not
-  increase the length, or literals whose worst-case result fits the bound.
-- `strconv.FormatFloat` needs a constant bit size of 32 or 64 and a constant
-  precision from −1 through 65536. Go panics on other bit sizes and uses the
-  precision to size a buffer.
+`strconv.FormatFloat` needs a constant bit size of 32 or 64 and a constant
+precision from −1 through 65536. Go panics on other bit sizes and uses the
+precision to size a buffer. Tolean also refuses a discarded slice allocation
+with a known length or capacity of 2³² or more.
 
-Tolean also refuses a discarded slice allocation with a known length or
-capacity of 2³² or more, and conversions from a slice to a named array.
-The latter need a length check even if no one uses the result.
+A conversion from a slice to an array, such as `[4]int(xs)` or `A(xs)` for
+`type A [4]int`, copies the first four elements. It panics if the slice has
+fewer than four, even when the call discards the array. The check uses the
+length, not the capacity. As in Go, `len(A(xs))` for a slice variable is a
+constant and does not evaluate the conversion.
 
 The checks include a negative shift count, a zero integer divisor, a low
 bound outside the length in `xs[i:]` and a call of `err.Error()` on a nil

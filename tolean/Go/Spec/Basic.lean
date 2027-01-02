@@ -32,6 +32,7 @@ inductive Panic where
   | nilMapWrite
   | divideByZero
   | negativeShift
+  | sliceToArray
 deriving DecidableEq, Repr, Inhabited
 
 /-! ### Strings as bytes
@@ -118,6 +119,15 @@ def sliceFrom {α : Type _} (xs : List α) (a : Int) : List α := xs.drop a.toNa
 `0 ≤ a ≤ len(xs)`. -/
 def sliceFromFault {α : Type _} (xs : List α) (a : Int) : Option Panic :=
   if 0 ≤ a ∧ a ≤ sliceLen xs then none else some .sliceOutOfRange
+
+/-- Go specification, "Conversions from slice to array or array pointer".
+An array value copies the first n elements. The check uses the length,
+not the capacity. A conversion to an array pointer would share storage. -/
+def checkedArray {m : Type → Type} [Monad m] [MonadExceptOf Panic m] {α : Type}
+    (n : Nat) (xs : List α) : m (Vector α n) :=
+  if h : n ≤ xs.length then
+    pure ⟨(xs.take n).toArray, by simp [Nat.min_eq_left h]⟩
+  else throw Panic.sliceToArray
 
 /-- The simple slice expression with no high bound (Go specification,
 "Slice expressions"). The default high bound is the length, not the capacity. -/

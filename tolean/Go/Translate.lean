@@ -1108,45 +1108,16 @@ private def constantInt (e : Expr) : TM (Option Int) := do
   let some (.int i, _) := Eval.constExpr st.goNames st.goTypes st.goConsts none e | return none
   return some i
 
-private def literalBytes? (e : Expr) : Option Nat := do
-  let .lit _ .string raw := unparen e | none
-  return (← Eval.stringLit? raw).utf8ByteSize
-
-/-- Keep constant expansions well below the runtime allocation limit. In
-strings/strings.go, Join checks the sum and separator product for overflow;
-Replace grows the buffer by the difference in lengths for each replacement.
-There are at most len(s)+1 matches, even for the empty pattern. -/
-private def smallExpansion (fn : String) (args : List Expr) : TM Bool := do
-  match fn, args with
-  | "Repeat", [s, n] =>
-    let some count ← constantInt n | return false
-    if count == 0 || count == 1 then return true
-    let some bytes := literalBytes? s | return false
-    return 0 ≤ count && bytes * count.toNat < 2 ^ 32
-  | "Join", [xs, sep] =>
-    -- Every gap between two fields contains at least one byte. A one-byte
-    -- separator cannot make the result longer than the input.
-    if let .call _ (.selector _ (.ident _ q) "Fields") [_] false := unparen xs then
-      let some bytes := literalBytes? sep | return false
-      return bytes ≤ 1 && (← stdImport q "strings")
-    let .composite _ (some (.sliceType ..)) elts := unparen xs | return false
-    if elts.any (· matches .keyValue ..) then return false
-    if elts.length ≤ 1 then return true
-    let some bytes := literalBytes? sep | return false
-    let some sizes := elts.mapM literalBytes? | return false
-    return sizes.sum + (elts.length - 1) * bytes < 2 ^ 32
-  | "Replace", [s, old, new, n] =>
-    if (← constantInt n) == some 0 then return true
-    let some a := literalBytes? old | return false
-    let some b := literalBytes? new | return false
-    if b ≤ a then return true
-    let some size := literalBytes? s | return false
-    return size + (size + 1) * (b - a) < 2 ^ 32
-  | _, _ => return false
+/-- The model assumes room for the resulting string. A negative count
+panics independently of its length. Keep even constant counts small. -/
+private def safeRepeat (args : List Expr) : TM Bool := do
+  let [_, n] := args | return false
+  let some count ← constantInt n | return false
+  return 0 ≤ count && count < 2 ^ 16
 
 /-- Only functions with no effects or panics on these arguments, by the
 standard library contracts (packages fmt, strconv, strings and math).
-In particular, Repeat checks the count and the size of the result. -/
+Assume enough memory and a result length that fits an int. -/
 private def inertLibrary (q fn : String) (args : List Expr) (vs : List Inert) : TM Bool := do
   if ← stdImport q "fmt" then
     return ["Sprint", "Sprintf", "Sprintln"].contains fn && vs.all (·.plain)
@@ -1164,10 +1135,10 @@ private def inertLibrary (q fn : String) (args : List Expr) (vs : List Inert) : 
       let some base ← constantInt b | return false
       return 2 ≤ base && base ≤ 36
   if ← stdImport q "strings" then
-    if ["Repeat", "Join", "Replace"].contains fn then return ← smallExpansion fn args
+    if fn == "Repeat" then return ← safeRepeat args
     -- genSplit and Fields count matches before slicing. Even an empty
     -- separator is supported. As for makeSlice, assume memory for the result.
-    if ["Split", "Fields"].contains fn then return true
+    if ["Split", "Fields", "Join", "Replace", "ReplaceAll"].contains fn then return true
     return ["Contains", "HasPrefix", "HasSuffix", "Count", "Index", "LastIndex", "TrimSpace",
       "TrimPrefix", "TrimSuffix", "ToLower", "ToUpper", "EqualFold"].contains fn
   if ← stdImport q "math" then
@@ -1379,7 +1350,7 @@ private def formatSteps (transExpr : Expr → TM (String × Ty)) :
       return []
     if let .call _ (.selector _ (.ident _ q) fn) args false := arg then
       if fn == "Repeat" && (← stdImport q "strings") then
-        unless ← smallExpansion fn args do fail arg.span "strings.Repeat needs a safe count and a small result"
+        unless ← safeRepeat args do fail arg.span "strings.Repeat needs a constant count from 0 through 65535"
       if ["Sprint", "Sprintf", "Sprintln"].contains fn && (← stdImport q "fmt") then
         return (← args.mapM (formatSteps transExpr fuel true)).flatten
       if !(← stdImport q "fmt") && (← inertLibrary q fn args []) then
@@ -1428,6 +1399,23 @@ private def formatSteps (transExpr : Expr → TM (String × Ty)) :
     if nested && !(← plainFormatType 64 t) then
       fail arg.span "formatting this argument could call a user method"
     return if (← get).steps > st.steps then [value] else []
+
+/-- Go specification, "Conversions from slice to array or array pointer".
+Both named and literal array types need the same check. Other supported
+named conversions leave the Lean value unchanged. -/
+private def transConversion (transExpr : Expr → TM (String × Ty)) (s : Span)
+    (target : Ty) (args : List Expr) : TM (String × Ty) := do
+  let [arg] := args | fail s "a conversion needs one operand"
+  let before := (← get).panicKinds
+  let (x, source) ← transExpr arg
+  if let .array n _ ← underlying target then
+    match ← underlying source with
+    | .slice _ =>
+      panicStep s before .sliceToArray
+      return (s!"(← _root_.tolean.Go.checkedArray {n} {x})", target)
+    | .array .. => pure ()
+    | _ => fail s "expected a slice or array"
+  return (s!"({x} : {← leanType target})", target)
 
 mutual
 
@@ -1510,7 +1498,10 @@ partial def transExpr (e : Expr) : TM (String × Ty) := do
       if (← get).formatArg && kind == .string then
         panicStep s before .indexOutOfRange
         return (s!"(← _root_.tolean.Go.checkedByte {xs} {i}).toNat.toUInt8", .byte)
-      let .slice elem := kind | fail s "this expression is not supported"
+      let (xs, elem) ← match kind with
+        | .slice elem => pure (xs, elem)
+        | .array _ elem => pure (s!"(_root_.Vector.toList {xs})", elem)
+        | _ => fail s "this expression is not supported"
       panicStep s before .indexOutOfRange
       return (s!"(← _root_.tolean.Go.index {xs} {i})", elem)
     let k ← transExprAs key m.key
@@ -1654,6 +1645,14 @@ partial def transPureCall (s : Span) (callee : Expr) (args : List Expr) : TM (St
       let new ← outside "Go" "Go.errorsNew" "_root_.tolean.Go.errorsNew"
       return (s!"({new} {(← stringValue ls raw).quote})", .error)
     | _ => fail s "errors.New takes a string literal"
+  | _, .arrayType .. => transConversion transExpr s (← resolveType callee) args
+  | _, .paren .. =>
+    match unparen callee with
+    | .ident _ n =>
+      unless (← lookupLocal n).isNone && (← lookupType n).isSome do fail s "this call is not supported"
+    | .arrayType .. => pure ()
+    | _ => fail s "this call is not supported"
+    transConversion transExpr s (← resolveType callee) args
   | _, .ident _ name =>
     if let some l ← lookupLocal name then
       let .func ps rs := l.ty | fail s s!"'{name}' is not a function here"
@@ -1674,15 +1673,7 @@ partial def transPureCall (s : Span) (callee : Expr) (args : List Expr) : TM (St
       | _ => fail s "expected an integer operand"
     let pkg := (← get).pkg
     if let some td := pkg.types.find? (·.name == name) then
-      -- A conversion to a named type with the same Lean type.
-      let (x, source) ← transExpr args.head!
-      -- Go specification, "Conversions from slice to array or array pointer".
-      -- A short slice panics. A type ascription cannot perform that check,
-      -- even if a surrounding expression later drops the converted value.
-      if let .array n _ ← underlying (.named td.name) then
-        unless (← underlying source) matches .array .. do
-          fail s s!"conversion to an array of length {n} needs a length check"
-      return (s!"({x} : {← typeText name})", .named name)
+      return ← transConversion transExpr s (.named td.name) args
     if (← get).effectful.contains name then fail s s!"'{name}' has effects; call it in its own statement"
     if ((← get).mutating.lookup name).isSome then
       fail s s!"'{name}' writes to a slice argument; call it in its own statement"
@@ -1739,11 +1730,30 @@ partial def transPureCall (s : Span) (callee : Expr) (args : List Expr) : TM (St
           panicStep s before .makeSliceSize
           return (s!"(← _root_.tolean.Go.makeSlice {len} {zero})", ty)
         | _ => fail s "only make([]T, n) and make([]T, 0, …) are supported"
+      -- Go specification, "Length and capacity". A conversion isn't a
+      -- function call: len(A(xs)) is a constant and never tests the length
+      -- of xs. When the operand could contain a call, don't assume that.
+      if ["len", "cap"].contains name && (← builtin name) then
+        if let .call _ callee [a] false := unparen args.head! then
+          let arrayType ← match unparen callee with
+            | .ident _ n => do
+              if (← lookupLocal n).isNone && (← lookupType n).isSome then
+                pure (some (.named n : Ty))
+              else pure none
+            | t@(.arrayType ..) => some <$> resolveType t
+            | _ => pure none
+          if let some t := arrayType then
+            if let .array n _ ← underlying t then
+              unless Uses.isTotal a do fail s "the array length operand could contain a function call"
+              return (s!"({n} : _root_.Int)", .int)
       if name == "len" then
         if let some m ← mapPlace? args.head! then
           unless ← builtin name do fail s "expected the built-in len"
           return (s!"(_root_.Int.ofNat (_root_.List.eraseDups (_root_.List.map _root_.Prod.fst {m.read})).length)", .int)
         let (x, ty) ← transExpr args.head!
+        if let .array n _ ← underlying ty then
+          if let .ident .. := unparen args.head! then return (s!"({n} : _root_.Int)", .int)
+          fail s "the array length operand could contain a function call"
         if (← underlying ty) == .string then return (s!"(_root_.tolean.Go.byteLen {x})", .int)
         return (s!"(Int.ofNat ({x}).length)", .int)
       fail s s!"unknown function '{name}'"
@@ -2639,6 +2649,12 @@ partial def transStmt (mode : Mode) (depth : Nat) (st : Stmt) : TM (List String)
         for n in names do
           let l ← declare n t (freshSlice := (← underlying t) matches .slice _)
           out := out ++ [indent depth s!"{← bindMut n}{l.lean} : {← leanType t} := {← zeroOf t}"]
+      | .value _ [n] ty [init] =>
+        let (x, t) ← transExpr init
+        let target ← match ty with | some te => resolveType te | none => pure t
+        unless (← underlying target) matches .array .. do fail s "only 'var x T' is supported here"
+        let l ← declare n target
+        out := out ++ [indent depth s!"{← bindMut n}{l.lean} : {← leanType target} := {x}"]
       | _ => fail s "only 'var x T' is supported here"
     return out
   | .ifStmt s init cond body els =>
