@@ -117,34 +117,7 @@ inductive Mode where
   `written` the loop's changing locals. -/
   | loop (name : String) (fixed : List String) (next : String) (written : List Local)
 
-/-- A local or package variable that holds a map or pointer which is not nil.
-`key` is the key type of a map. -/
-structure Fresh where
-  name : String
-  isLocal : Bool
-  key : Option Expr
-
-/-- What the check of package initialization knows (`checkInitialization`). -/
-structure Startup where
-  /-- The declarations that the roots reach. -/
-  reached : List String
-  /-- The functions whose bodies the parser skipped. -/
-  deferred : List String
-  /-- The functions whose bodies are being checked. -/
-  running : List String := []
-  /-- A bound on the number of calls to look into, since each call of a
-  function looks into its body again. -/
-  calls : Nat := 10000
-  /-- The facts that hold everywhere. -/
-  stable : List Fresh := []
-  /-- The facts that hold at this place. -/
-  fresh : List Fresh := []
-  /-- The types of package variables that declare none. -/
-  types : List (String × Ty) := []
-
 structure TState where
-  /-- Set while package initialization is checked. -/
-  startup : Option Startup := none
   pkg : Pkg
   /-- The Lean namespace of the output. -/
   ns : String := ""
@@ -1385,169 +1358,14 @@ private def plainMapPart (e : Expr) : TM Bool := do
   let .ident _ n := unparen e | return false
   return !["any", "error"].contains n && (← builtin n)
 
-/-! ## Package initialization
-
-Go initializes every package-level variable and then runs the `init`
-functions, before any other function runs (Go specification, "Package
-initialization"). The output writes only what the roots reach. The rest can
-be left out when it cannot panic, block, or change a variable that the roots
-read. The checks below accept the forms that they can show this for. -/
-
-/-- Library calls that cannot panic, beside those of `dropRules`. Their
-operands are printed by no user method (`safeStartupCall`). -/
-private def startupCalls : List (String × List String) := [
-  ("bytes", ["NewBuffer", "NewBufferString", "NewReader"]), ("context", ["Background", "TODO"]),
-  ("fmt", ["Errorf", "Print", "Printf", "Println"]),
-  ("log", ["New", "Print", "Printf", "Println", "SetFlags", "SetPrefix"]), ("math/big", ["NewInt"]),
-  ("os", ["Getenv", "LookupEnv"]), ("reflect", ["TypeOf"]),
-  ("sync", ["OnceFunc", "OnceValue", "OnceValues"]), ("time", ["Duration", "Now", "Unix"])]
-
-/-- Go lets a `\` escape any ASCII punctuation. -/
-private def regexpPunct (c : Char) : Bool := c.val < 128 && !c.isAlphanum
-
-/-- The items of a character class, after its `[` and `^`. Gives the rest of
-the pattern after the `]`. -/
-private def regexpClass : Nat → Bool → List Char → Option (List Char)
-  | 0, _, _ => none
-  | _ + 1, false, ']' :: rest => some rest
-  | n + 1, _, '\\' :: c :: rest =>
-    if "dswDSW".contains c || regexpPunct c then regexpClass n false rest else none
-  | n + 1, _, lo :: '-' :: hi :: rest =>
-    if lo == '[' || lo == ']' then none
-    else if hi == ']' then regexpClass n false ('-' :: hi :: rest)
-    else if hi == '\\' || hi == '[' || lo > hi then none
-    else regexpClass n false rest
-  | n + 1, _, c :: rest => if c == '[' || c == ']' then none else regexpClass n false rest
-  | _, _, [] => none
-
-/-- A count `{n}`, `{n,}` or `{n,m}` after its `{`, at most 1000. -/
-private def regexpCount (cs : List Char) : Option (List Char) := do
-  let low := cs.takeWhile Char.isDigit
-  let lo ← (String.ofList low).toNat?
-  guard (lo ≤ 1000)
-  match cs.drop low.length with
-  | '}' :: rest => some rest
-  | ',' :: rest =>
-    let high := rest.takeWhile Char.isDigit
-    match rest.drop high.length with
-    | '}' :: after =>
-      if high.isEmpty then some after else
-        let hi ← (String.ofList high).toNat?
-        guard (lo ≤ hi && hi ≤ 1000)
-        some after
-    | _ => none
-  | _ => none
-
-/-- Whether `regexp.MustCompile` accepts the pattern, for a part of the RE2
-syntax. `open_` counts the groups, and `atom` says what a quantifier can
-follow: nothing, one character or class, or a group, which takes no count,
-because Go limits the product of nested counts. -/
-private def regexpOK : Nat → Nat → Nat → List Char → Bool
-  | 0, _, _, _ => false
-  | _ + 1, open_, _, [] => open_ == 0
-  | n + 1, open_, atom, c :: rest =>
-    let lazy := fun (cs : List Char) => match cs with
-      | '?' :: after => after
-      | cs => cs
-    match c with
-    | '*' | '+' | '?' => atom != 0 && regexpOK n open_ 0 (lazy rest)
-    | '{' => atom == 1 && (match regexpCount rest with
-      | some after => regexpOK n open_ 0 (lazy after)
-      | none => false)
-    | '}' | ']' => false
-    | '[' =>
-      let body := match rest with
-        | '^' :: r => r
-        | r => r
-      -- A `]` cannot come first.
-      match body with
-      | ']' :: _ => false
-      | _ => match regexpClass n true body with
-        | some after => regexpOK n open_ 1 after
-        | none => false
-    | '(' => match rest with
-      | '?' :: r =>
-        -- Flags, as in `(?i)` and `(?i:…)`.
-        let flags := r.takeWhile ['i', 'm', 's', 'U'].contains
-        match r.drop flags.length with
-        | ':' :: after => regexpOK n (open_ + 1) 0 after
-        | ')' :: after => !flags.isEmpty && regexpOK n open_ 0 after
-        | _ => false
-      | r => regexpOK n (open_ + 1) 0 r
-    | ')' => open_ != 0 && regexpOK n (open_ - 1) 2 rest
-    | '|' | '^' | '$' => regexpOK n open_ 0 rest
-    | '\\' => match rest with
-      | e :: r =>
-        if "dswDSWntrfv".contains e || regexpPunct e then regexpOK n open_ 1 r
-        else "bBAz".contains e && regexpOK n open_ 0 r
-      | [] => false
-    | _ => regexpOK n open_ 1 rest
-
-private def startupFresh (kind : Option Expr) (name : String) (isLocal : Bool) : TM Unit :=
-  modify fun s => { s with startup := s.startup.map fun st =>
-    { st with fresh := { name, isLocal, key := kind } :: st.fresh } }
-
-/-- The local or package variable `n` that holds a map or pointer which is
-not nil. -/
-private def freshEntry (n : String) : TM (Option Fresh) := do
-  let isLocal := (← lookupLocal n).isSome
-  let some st := (← get).startup | return none
-  return (st.fresh ++ st.stable).find? fun f => f.name == n && f.isLocal == isLocal
-
-/-- What `e` makes when it cannot give nil: a map, with its key type, or a
-pointer, without one. -/
-private def freshValue (e : Expr) : TM (Option (Option Expr)) := do
-  let mapKey : Expr → TM (Option Expr)
-    | .mapType _ k _ => return some k
-    | .ident _ n => do
-      if let some { type := .mapType _ k _, .. } ← lookupType n then return some k
-      return none
-    | _ => return none
-  match unparen e with
-  | .composite _ (some t) _ => return (← mapKey t).map some
-  | .call _ (.ident _ "make") (t :: _) false =>
-    unless ← builtin "make" do return none
-    return (← mapKey t).map some
-  | .unary _ "&" (.composite ..) => return some none
-  | .call _ (.ident _ "new") [_] false => return if ← builtin "new" then some none else none
-  | _ => return none
-
-private def declareStartup (name : String) (ty : Ty) : TM Unit := do
-  if name == "_" then return
-  let l : Local := { go := name, lean := name, ty }
-  -- The facts about a local that this one shadows do not hold for it.
-  modify fun s => { s with
-    scopes := match s.scopes with
-      | top :: rest => (l :: top) :: rest
-      | [] => [[l]]
-    startup := s.startup.map fun st =>
-      { st with fresh := st.fresh.filter fun f => !(f.isLocal && f.name == name) } }
-
-/-- Run `act` in a scope of its own. A fact about a value that `act` learns
-does not hold after it, since `act` may not run. -/
-private def startupScope {A : Type} (act : TM A) : TM A := do
-  let before := (← get).startup.map (·.fresh)
-  let scopes := (← get).scopes
-  pushScope
-  let result ← act
-  modify fun s => { s with
-    scopes, startup := s.startup.map fun st => { st with fresh := before.getD [] } }
-  return result
-
-private def startupType (act : TM Ty) : TM Ty := tryCatch act fun _ => pure .nil
-
-mutual
-
 /-- Go specification, "Selectors", "Composite literals", "Conversions",
 "Arithmetic operators" and "Calls". A discarded expression need not have
 Lean syntax. If a subexpression needs a check, leave it to `transExpr`.
 The fuel bounds the inspection of a nested expression. -/
-private partial def inertArg : Nat → Expr → TM (Option Inert)
+private def inertArg : Nat → Expr → TM (Option Inert)
   | 0, _ => return none
   | fuel + 1, e => do
     let st ← get
-    if st.startup.isSome then
-      if let some v ← startupCase fuel e then return some v
     match e with
     | .ident _ n =>
       if let some l ← lookupLocal n then return some (inertValue l.ty)
@@ -1658,346 +1476,6 @@ private partial def inertArg : Nat → Expr → TM (Option Inert)
         if vs.all Option.isSome then return some { plain := (vs.filterMap id).all (·.plain) }
       return none
     | _ => return none
-
-/-- The forms that only package initialization needs. `none` leaves the
-expression to `inertArg`. -/
-private partial def startupCase (fuel : Nat) (e : Expr) : TM (Option Inert) := do
-  let st ← get
-  let isType := fun (n : String) => do
-    return (← lookupLocal n).isNone && st.pkg.types.any (·.name == n)
-  let inert := fun (es : List Expr) => es.allM fun a => return (← inertArg fuel a).isSome
-  -- The keys and elements of a composite literal that no type check here
-  -- reads. A key that is a variable could hold a value that no map takes.
-  let elements := fun (fields : List Expr) => fields.allM fun
-    | .keyValue _ k v => do
-      let key ← match k with
-        | .lit .. => pure true
-        | .ident _ n => pure ((← lookupLocal n).isNone && !st.pkg.values.any fun u => u.name == n && u.keyword != "const")
-        | k => pure (← constantInt k).isSome
-      return key && (← inertArg fuel v).isSome
-    | v => return (← inertArg fuel v).isSome
-  match e with
-  | .ident _ n =>
-    if let some l ← lookupLocal n then return some (inertValue l.ty)
-    let some v := st.pkg.values.find? (·.name == n) | return none
-    if (← sentinelText? v).isSome then return some (inertValue .error)
-    if let some t := v.type then
-      return some (inertValue (← startupType (inFile v.file (resolveType t))))
-    let some value := v.value | return some {}
-    -- Keep the type, since looking into a value again for each use of its
-    -- variable can take exponential time.
-    if let some t := st.startup.bind (·.types.lookup n) then return some { ty := t }
-    let saved ← get
-    modify fun s => { s with file := v.file, scopes := [[]] }
-    let ty := ((← inertArg fuel value).map (·.ty)).getD .nil
-    modify fun s => { s with
-      file := saved.file, scopes := saved.scopes
-      startup := s.startup.map fun st => { st with types := (n, ty) :: st.types } }
-    if [Ty.int, .byte, .bool, .string].contains ty then return some (inertValue ty)
-    return some { ty }
-  | .index _ obj key =>
-    let some v ← inertArg fuel obj | return none
-    -- Reading a map, even a nil one, cannot panic with a key of a basic type.
-    let map := match v.ty with
-      | .localMap .. => true
-      | _ => false
-    return if map && (← inertArg fuel key).isSome then some {} else none
-  | .selector _ obj name =>
-    -- A method expression, as `T.M` or `(*T).M`.
-    let receiver := match unparen obj with
-      | .star _ a => a
-      | a => a
-    if let .ident _ n := receiver then
-      if ← isType n then
-        return if st.pkg.funcs.any (·.name == s!"{n}.{name}") then some {} else none
-    -- A method value of a struct value. A nil pointer or interface would panic.
-    let some v ← inertArg fuel obj | return none
-    let .named n := v.ty | return none
-    return if st.pkg.funcs.any (·.name == s!"{n}.{name}") then some {} else none
-  | .composite _ none fields => return if ← elements fields then some {} else none
-  -- A range over the slice must know the struct type of its elements.
-  | .composite _ (some (.sliceType _ (.ident _ n))) fields =>
-    unless (← isType n) && (← elements fields) do return none
-    return some { ty := .slice (.named n) }
-  | .composite _ (some (.selector _ (.ident _ q) _)) fields =>
-    unless st.pkg.imports.any (fun (f, is) => f == st.file && is.any (·.1 == q)) do return none
-    return if ← elements fields then some {} else none
-  | .composite _ (some (.ident _ n)) fields =>
-    let some td ← lookupType n | return none
-    unless (← isType n) && (← elements fields) do return none
-    -- A map panics on a key that holds a value it cannot hash.
-    if let .mapType _ key _ := td.type then
-      unless ← safeKey 64 key do return none
-    return some (inertValue (.named n))
-  | .call _ (.ident _ "make") (t :: sizes) false =>
-    unless ← builtin "make" do return none
-    let small ← sizes.allM fun a => return (← constantInt a).any fun n => 0 ≤ n && n < 2 ^ 24
-    return if small && !(t matches .funcType ..) then some {} else none
-  | .call _ (.ident _ "new") [_] false => return if ← builtin "new" then some {} else none
-  | .call _ (.ident _ "append") (dst :: args) _ =>
-    unless ← builtin "append" do return none
-    -- Appending can write into an array that a variable of the roots shares.
-    if (exprIdents dst).any fun n => st.startup.any (·.reached.contains n) then return none
-    let some v ← inertArg fuel dst | return none
-    return if ← inert args then some { ty := v.ty } else none
-  | .call _ (.ident _ n) args _ =>
-    if (← lookupLocal n).isSome then return none
-    if (n == "print" || n == "println") && (← builtin n) then
-      let plain ← args.allM fun a => return (← inertArg fuel a).any (·.plain)
-      return if plain then some {} else none
-    if ← isType n then
-      let [a] := args | return none
-      unless ← inert [a] do return none
-      -- A conversion of a slice to an array can panic.
-      let t ← startupType (underlying (.named n))
-      return if t matches .array .. | .nil then none else some (inertValue (.named n))
-    let some f := st.pkg.funcs.find? (fun f => f.name == n && f.recv.isNone) | return none
-    unless (← inert args) && (← startupCallee fuel f) do return none
-    let t ← startupType do
-      let [t] ← resultTypes f | return .nil
-      return t
-    return some { ty := t }
-  | .call _ (.paren _ (.star _ (.ident _ n))) [a] false =>
-    unless ← inert [a] do return none
-    if ← nilArg a then return some {}
-    let t ← startupType (underlying (.named n))
-    return if t matches .array .. | .nil then none else some {}
-  | .call _ (.paren _ (.funcType ..)) [a] false => return if ← inert [a] then some {} else none
-  | .call _ (.selector _ obj fn) args _ =>
-    if let .ident _ q := obj then
-      if (← lookupLocal q).isNone then
-        if let some path := ((st.pkg.imports.lookup st.file).getD []).lookup q then
-          if st.cfg.erasePackages.contains q then
-            return if ← inert args then some {} else none
-          if (path == "regexp" && (fn == "MustCompile" || fn == "MustCompilePOSIX")) then
-            let [.lit _ .string raw] := args | return none
-            let some text := Eval.stringLit? raw | return none
-            let cs := text.toList
-            return if cs.length ≤ 1000 && regexpOK (cs.length + 1) 0 0 cs then some {} else none
-          unless startupCalls.any (fun (p, names) => p == path && names.contains fn) do return none
-          let printable ← args.allM fun a => do
-            let some v ← inertArg fuel a | return false
-            -- Printing an argument can call its methods.
-            return v.plain || !(fn.startsWith "Print" || fn == "Errorf") || (← standardError 64 a)
-          return if printable then some { plain := false } else none
-    -- A method of a struct value of the package.
-    let some v ← inertArg fuel obj | return none
-    let .named n := v.ty | return none
-    let some f := st.pkg.funcs.find? (·.name == s!"{n}.{fn}") | return none
-    if f.pointerReceiver && (exprIdents obj).any (fun x => st.startup.any (·.reached.contains x)) then
-      return none
-    unless (← inert args) && (← startupCallee fuel f) do return none
-    let t ← startupType do
-      let [t] ← resultTypes f | return .nil
-      return t
-    return some { ty := t }
-  | _ => return none
-
-/-- Whether the body of `f` is safe. A recursive call is not. -/
-private partial def startupCallee (fuel : Nat) (f : FuncDef) : TM Bool := do
-  let some st := (← get).startup | return false
-  if fuel == 0 || st.calls == 0 || st.running.contains f.name || st.deferred.contains f.name then
-    return false
-  let saved ← get
-  let params ← f.params.mapM fun (x, ty) => do
-    return ({ go := x, lean := x, ty := ← startupType (paramType f ty) } : Local)
-  let recv := f.recv.map fun (r, t) => ({ go := r, lean := r, ty := .named t } : Local)
-  modify fun s => { s with
-    file := f.file, scopes := [recv.toList ++ params]
-    startup := s.startup.map fun st => { st with
-      running := f.name :: st.running, fresh := st.fresh.filter (!·.isLocal) } }
-  let safe ← startupStmt (fuel - 1) f.body
-  let calls := ((← get).startup.map (·.calls)).getD 0
-  modify fun s => { s with
-    file := saved.file, scopes := saved.scopes
-    startup := saved.startup.map fun st => { st with calls := calls - 1 } }
-  return safe
-
-/-- Whether an assignment to `target` of the value `value` is safe: the roots
-do not read what it writes, and it cannot panic. -/
-private partial def startupTarget (fuel : Nat) (target : Expr) (value : Option Expr) : TM Bool := do
-  let some st := (← get).startup | return false
-  let visible := fun (n : String) => do
-    return (← lookupLocal n).isNone && st.reached.contains n
-  let isVariable := fun (n : String) => do
-    return (← lookupLocal n).isSome || (← get).pkg.values.any fun v => v.name == n && v.keyword == "var"
-  match unparen target with
-  | .ident _ "_" => return true
-  | .ident _ n =>
-    unless (← isVariable n) && !(← visible n) do return false
-    let new ← match value with
-      | some v => freshValue v
-      | none => pure none
-    -- A map or pointer that is not nil must stay so, whatever runs first.
-    if (← freshEntry n).isSome then return new.isSome
-    if let some kind := new then startupFresh kind n (← lookupLocal n).isSome
-    return true
-  | .selector _ (.ident _ n) field =>
-    unless (← isVariable n) && !(← visible n) do return false
-    let some v ← inertArg fuel (.ident default n) | return false
-    let t ← match v.ty with
-      | .named t => pure t
-      | _ => return false
-    let some { type := .structType _ fields, .. } ← lookupType t | return false
-    return (structFieldNames fields).any (·.1 == field)
-  | .index _ (.ident _ n) key =>
-    unless (← isVariable n) && !(← visible n) do return false
-    let some { key := some keyType, .. } ← freshEntry n | return false
-    return (← safeKey 64 keyType) && (← inertArg fuel key).isSome
-  | _ => return false
-
-/-- Whether `range e` ends: `e` is not a function, and it is not a value
-whose type the check does not know. -/
-private partial def finiteRange (fuel : Nat) (e : Expr) : TM Bool := do
-  match unparen e with
-  | .composite _ (some (.mapType ..)) _ | .composite _ (some (.sliceType ..)) _
-  | .composite _ (some (.arrayType ..)) _ => return true
-  | .ident _ n =>
-    if (← lookupLocal n).isNone then
-      if let some v := (← get).pkg.values.find? (·.name == n) then
-        if let some t := v.type then return t matches .mapType .. | .sliceType .. | .arrayType ..
-        if let some value := v.value then
-          if fuel == 0 then return false
-          return ← inFile v.file (finiteRange (fuel - 1) value)
-    finiteType
-  | _ => finiteType
-where
-  finiteType : TM Bool := do
-    let some v ← inertArg fuel e | return false
-    return (← startupType (underlying v.ty)) matches .int | .string | .slice .. | .array .. | .localMap ..
-
-private partial def startupStmts (fuel : Nat) (ss : List Stmt) : TM Bool :=
-  ss.allM (startupStmt fuel)
-
-private partial def startupStmt (fuel : Nat) (s : Stmt) : TM Bool := do
-  let inert := fun (es : List Expr) => es.allM fun a => return (← inertArg fuel a).isSome
-  let optional := fun (s : Option Stmt) => match s with
-    | some s => startupStmt fuel s
-    | none => pure true
-  match s with
-  | .block _ ss => startupScope (startupStmts fuel ss)
-  | .expr _ e =>
-    unless unparen e matches .call .. do return false
-    inert [e]
-  | .assign _ ":=" lhs rhs =>
-    let values ← rhs.mapM (inertArg fuel)
-    unless values.all Option.isSome do return false
-    for (l, i) in lhs.zipIdx do
-      let .ident _ n := l | return false
-      let value := if lhs.length == rhs.length then rhs[i]? else none
-      if (← get).scopes.head?.any (·.any (·.go == n)) then
-        unless ← startupTarget fuel l value do return false
-      else
-        let ty := if lhs.length == rhs.length then ((values[i]?).join.map (·.ty)).getD .nil else .nil
-        declareStartup n ty
-        if let some v := value then
-          if let some kind ← freshValue v then startupFresh kind n true
-    return true
-  | .assign sp op lhs rhs =>
-    unless ← inert rhs do return false
-    if op != "=" then
-      let ([l], [r]) := (lhs, rhs) | return false
-      unless ← inert [.binary sp (op.dropEnd 1).toString l r] do return false
-    for (l, i) in lhs.zipIdx do
-      let value := if op == "=" && lhs.length == rhs.length then rhs[i]? else none
-      unless ← startupTarget fuel l value do return false
-    return true
-  | .incDec _ _ target => startupTarget fuel target none
-  | .decl _ (.mk _ _ specs) =>
-    for spec in specs do
-      let .value _ names type values := spec | return false
-      unless ← inert values do return false
-      for (n, i) in names.zipIdx do
-        let ty ← match type, values[i]? with
-          | some t, _ => startupType (resolveType t)
-          | none, some v => pure (((← inertArg fuel v).map (·.ty)).getD .nil)
-          | none, none => pure .nil
-        declareStartup n ty
-        if let some v := values[i]? then
-          if let some kind ← freshValue v then startupFresh kind n true
-    return true
-  | .ret _ results => inert results
-  | .brk _ | .cont _ => return true
-  | .ifStmt _ init cond body els => startupScope do
-    return (← optional init) && (← inert [cond]) && (← startupStmt fuel body) && (← optional els)
-  | .switchStmt _ init tag _ clauses => startupScope do
-    unless ← optional init do return false
-    if let some t := tag then
-      -- Comparing two interface values can panic.
-      let some v ← inertArg fuel t | return false
-      unless (← startupType (underlying v.ty)) matches .int | .string | .bool | .byte do return false
-    clauses.allM fun (.mk _ exprs body) => do
-      return (← inert (exprs.getD [])) && (← startupScope (startupStmts fuel body))
-  | .range _ op key value iterable body => startupScope do
-    unless ← finiteRange fuel iterable do return false
-    let t ← startupType do
-      let some v ← inertArg fuel iterable | return .nil
-      underlying v.ty
-    -- A loop over a large integer runs too long to count as ending.
-    if t matches .int then
-      let bounded ← match unparen iterable with
-        | .call _ (.ident _ "len") [_] false => builtin "len"
-        | n => pure ((← constantInt n).any (· < 2 ^ 24))
-      unless bounded do return false
-    let types := match t with
-      | .slice a | .array _ a => [Ty.int, a]
-      | .int => [Ty.int]
-      | .string => [Ty.int, .nil]
-      | _ => [.nil, .nil]
-    for (x, i) in [key, value].zipIdx do
-      let some x := x | continue
-      if op == some ":=" then
-        let .ident _ n := x | return false
-        declareStartup n (types[i]?.getD .nil)
-      else unless ← startupTarget fuel x none do return false
-    startupStmt fuel body
-  | .forStmt _ init cond post (.block bsp ss) => startupScope do
-    let some (index, start, stop, reads) := Eval.countedHead init cond post | return false
-    let bounded ← match unparen stop with
-      | .call _ (.ident _ "len") [a] false => do
-        pure ((← builtin "len") && (← inertArg fuel a).isSome)
-      | _ => pure ((← constantInt stop).any (· < 2 ^ 24))
-    unless bounded && (← constantInt start).any (0 ≤ ·) do return false
-    unless Eval.countedBodySafe (index :: reads) (.block bsp ss) do return false
-    declareStartup index .int
-    startupScope (startupStmts fuel ss)
-  | _ => return false
-
-end
-
-/-- Refuse the package when a variable or an `init` function that the output
-leaves out can panic, block or change what the roots read. `deferred` names the
-functions whose bodies the parser skipped. -/
-private def checkInitialization (pkg : Pkg) (cfg : Config) (deferred : List String) :
-    Except String Unit := do
-  let reached := closure pkg cfg.roots
-  -- The variables that start with a map or pointer that is not nil.
-  let init : TState := { pkg, cfg, startup := some { reached, deferred } }
-  let check : TM Unit := do
-    let mut stable := []
-    for v in pkg.values do
-      let some value := v.value | continue
-      if v.keyword != "var" || v.name == "_" then continue
-      modify fun s => { s with file := v.file }
-      if let some kind ← freshValue value then
-        stable := ({ name := v.name, isLocal := false, key := kind } : Fresh) :: stable
-    modify fun s => { s with startup := s.startup.map fun st => { st with stable } }
-    let start ← get
-    for v in pkg.values do
-      let some value := v.value | continue
-      -- The translation of a variable that the roots reach keeps its panics.
-      if v.keyword != "var" || (v.name != "_" && reached.contains v.name) then continue
-      set { start with file := v.file, scopes := [[]] }
-      let safe ← tryCatch (return (← inertArg 64 value).isSome) fun _ => pure false
-      unless safe do
-        throw s!"{v.file}:{v.span.start.line}:{v.span.start.col}: tolean cannot show that the first value of the package-level variable '{v.name}' does not panic, block or change what the roots read. Go computes it before any function runs, and the output leaves it out"
-    for f in pkg.funcs do
-      unless f.name == "init" && f.recv.isNone do continue
-      set start
-      let safe ← tryCatch (startupCallee 64 f) fun _ => pure false
-      unless safe do
-        throw s!"{f.file}:{f.span.start.line}:{f.span.start.col}: tolean cannot show that this 'init' function does not panic, block or change what the roots read. Go runs it before any other function, and the output leaves it out"
-  discard <| check.run init
 
 /-- The erased parameter has no Lean argument. A constructor that returns
 one inert value also needs no evaluation. Inspect it in its own scope. -/
@@ -4104,6 +3582,1253 @@ def sharersOf (pkg : Pkg) (v : String) : List String := Id.run do
     if found.length == before then break
   return found
 
+/-! ## Package initialization
+
+Go computes every package-level variable and runs the `init` functions before
+any other function runs (Go specification, "Package initialization"). The
+output writes only what the roots reach. `checkInitialization` walks all of
+it. It refuses the package at an operation that can panic, exit or never end,
+unless it can show that it does not. At code that it does not know, such as a
+call into another library, it notes the assumption that this part finishes
+normally. The checks above already refuse code that can change a variable
+that the roots read. -/
+
+/-- Library calls that cannot panic, beside those of `dropRules`. Their
+operands are printed by no user method (`safeStartupCall`). -/
+private def startupCalls : List (String × List String) := [
+  ("bytes", ["NewBuffer", "NewBufferString", "NewReader"]), ("context", ["Background", "TODO"]),
+  ("fmt", ["Errorf", "Print", "Printf", "Println"]),
+  ("log", ["New", "Print", "Printf", "Println", "SetFlags", "SetPrefix"]), ("math/big", ["NewInt"]),
+  ("os", ["Getenv", "LookupEnv"]), ("reflect", ["TypeOf"]),
+  ("sync", ["OnceFunc", "OnceValue", "OnceValues"]), ("time", ["Duration", "Now", "Unix"])]
+
+/-- Go lets a `\` escape any ASCII punctuation. -/
+private def regexpPunct (c : Char) : Bool := c.val < 128 && !c.isAlphanum
+
+/-- The items of a character class, after its `[` and `^`. Gives the rest of
+the pattern after the `]`. -/
+private def regexpClass : Nat → Bool → List Char → Option (List Char)
+  | 0, _, _ => none
+  | _ + 1, false, ']' :: rest => some rest
+  | n + 1, _, '\\' :: c :: rest =>
+    if "dswDSW".contains c || regexpPunct c then regexpClass n false rest else none
+  | n + 1, _, lo :: '-' :: hi :: rest =>
+    if lo == '[' || lo == ']' then none
+    else if hi == ']' then regexpClass n false ('-' :: hi :: rest)
+    else if hi == '\\' || hi == '[' || lo > hi then none
+    else regexpClass n false rest
+  | n + 1, _, c :: rest => if c == '[' || c == ']' then none else regexpClass n false rest
+  | _, _, [] => none
+
+/-- A count `{n}`, `{n,}` or `{n,m}` after its `{`, at most 1000. -/
+private def regexpCount (cs : List Char) : Option (List Char) := do
+  let low := cs.takeWhile Char.isDigit
+  let lo ← (String.ofList low).toNat?
+  guard (lo ≤ 1000)
+  match cs.drop low.length with
+  | '}' :: rest => some rest
+  | ',' :: rest =>
+    let high := rest.takeWhile Char.isDigit
+    match rest.drop high.length with
+    | '}' :: after =>
+      if high.isEmpty then some after else
+        let hi ← (String.ofList high).toNat?
+        guard (lo ≤ hi && hi ≤ 1000)
+        some after
+    | _ => none
+  | _ => none
+
+/-- Whether `regexp.MustCompile` accepts the pattern, for a part of the RE2
+syntax. `open_` counts the groups, and `atom` says what a quantifier can
+follow: nothing, one character or class, or a group, which takes no count,
+because Go limits the product of nested counts. -/
+private def regexpOK : Nat → Nat → Nat → List Char → Bool
+  | 0, _, _, _ => false
+  | _ + 1, open_, _, [] => open_ == 0
+  | n + 1, open_, atom, c :: rest =>
+    let lazy := fun (cs : List Char) => match cs with
+      | '?' :: after => after
+      | cs => cs
+    match c with
+    | '*' | '+' | '?' => atom != 0 && regexpOK n open_ 0 (lazy rest)
+    | '{' => atom == 1 && (match regexpCount rest with
+      | some after => regexpOK n open_ 0 (lazy after)
+      | none => false)
+    | '}' | ']' => false
+    | '[' =>
+      let body := match rest with
+        | '^' :: r => r
+        | r => r
+      -- A `]` cannot come first.
+      match body with
+      | ']' :: _ => false
+      | _ => match regexpClass n true body with
+        | some after => regexpOK n open_ 1 after
+        | none => false
+    | '(' => match rest with
+      | '?' :: r =>
+        -- Flags, as in `(?i)` and `(?i:…)`.
+        let flags := r.takeWhile ['i', 'm', 's', 'U'].contains
+        match r.drop flags.length with
+        | ':' :: after => regexpOK n (open_ + 1) 0 after
+        | ')' :: after => !flags.isEmpty && regexpOK n open_ 0 after
+        | _ => false
+      | r => regexpOK n (open_ + 1) 0 r
+    | ')' => open_ != 0 && regexpOK n (open_ - 1) 2 rest
+    | '|' | '^' | '$' => regexpOK n open_ 0 rest
+    | '\\' => match rest with
+      | e :: r =>
+        if "dswDSWntrfv".contains e || regexpPunct e then regexpOK n open_ 1 r
+        else "bBAz".contains e && regexpOK n open_ 0 r
+      | [] => false
+    | _ => regexpOK n open_ 1 rest
+
+/-- A regular expression that `regexp.MustCompile` refuses for sure: its
+brackets do not match, or it starts with a repetition. -/
+private def regexpBroken : Nat → Nat → Bool → List Char → Bool
+  | 0, _, _, _ => false
+  | _ + 1, open_, _, [] => open_ != 0
+  | n + 1, open_, atStart, c :: rest =>
+    -- The rest of a class after its first character, or `none` without `]`.
+    let rec classEnd : Nat → List Char → Option (List Char)
+      | 0, _ => none
+      | _ + 1, [] => none
+      | n + 1, '\\' :: _ :: r => classEnd n r
+      | n + 1, '[' :: ':' :: r => classEnd n r
+      | _ + 1, ']' :: r => some r
+      | n + 1, _ :: r => classEnd n r
+    match c with
+    | '\\' => match rest with
+      | 'Q' :: _ => false
+      | _ :: r => regexpBroken n open_ false r
+      | [] => true
+    | '[' =>
+      let body := match rest with
+        | '^' :: r => r
+        | r => r
+      -- A `]` that comes first is a character of the class.
+      let body := match body with
+        | ']' :: r => r
+        | r => r
+      match classEnd (body.length + 1) body with
+      -- `[[:alpha:]]` has a `]` of its own.
+      | some r => regexpBroken n open_ false r
+      | none => true
+    | '(' => match rest with
+      | '?' :: r => regexpBroken n (open_ + 1) false r
+      | r => regexpBroken n (open_ + 1) true r
+    | ')' => open_ == 0 || regexpBroken n (open_ - 1) false rest
+    | '|' => regexpBroken n open_ true rest
+    | '*' | '+' | '?' => atStart || regexpBroken n open_ false rest
+    | _ => regexpBroken n open_ false rest
+
+/-- A body that the parser skipped and that names one of these can panic or
+exit. -/
+private def exitNames : List String :=
+  ["panic", "Exit", "Fatal", "Fatalf", "Fatalln", "Panic", "Panicf", "Panicln", "Goexit"]
+
+/-- Whether a value that can be nil is nil. `zero` is nil because nothing
+set it, and `unknown` comes from code that the check does not read. -/
+private inductive Nilness where
+  | no | zero | unknown
+deriving BEq, Inhabited
+
+private def Nilness.join : Nilness → Nilness → Nilness
+  | .zero, _ | _, .zero => .zero
+  | .unknown, _ | _, .unknown => .unknown
+  | .no, .no => .no
+
+/-- What the check knows about a value. -/
+private structure Val where
+  /-- The Go type, as syntax. -/
+  type : Option Expr := none
+  nil : Nilness := .unknown
+  /-- The length of a slice, an array or a string. -/
+  len : Option Nat := none
+  /-- An integer from 0 that is less than this. -/
+  bound : Option Nat := none
+  /-- An integer from 0 that indexes the slice with this name, at this
+  number of assignments to it. -/
+  within : Option (String × Nat) := none
+  nonneg : Bool := false
+  /-- The elements of a slice or a map: all of them, joined. -/
+  elem : Option Val := none
+  /-- The fields of a struct. -/
+  fields : List (String × Val) := []
+  /-- A function literal, or the name of a function of the package. -/
+  literal : Option Expr := none
+  func : Option String := none
+  /-- The receiver of a method value. -/
+  recv : Option Val := none
+deriving Inhabited
+
+private partial def Val.join (a b : Val) : Val :=
+  { type := a.type.orElse fun _ => b.type
+    nil := a.nil.join b.nil
+    len := if a.len == b.len then a.len else none
+    nonneg := a.nonneg && b.nonneg
+    elem := match a.elem, b.elem with
+      | some x, some y => some (x.join y)
+      | _, _ => none
+    fields := a.fields.filterMap fun (n, x) => (b.fields.lookup n).map fun y => (n, x.join y) }
+
+private structure Walk where
+  /-- The functions whose bodies the parser skipped, with their names. -/
+  deferred : List (String × List String)
+  /-- The declaration that is being walked, for messages. -/
+  what : String := ""
+  /-- The first thing that the walk of it could not follow. -/
+  assumed : Option String := none
+  notes : List String := []
+  locals : List (List (String × Val)) := [[]]
+  globals : List (String × Val) := []
+  /-- How many times each variable has been assigned. -/
+  versions : List (String × Nat) := []
+  /-- How many conditions stand around the code. -/
+  branch : Nat := 0
+  /-- The functions being walked, with `branch` at their calls. -/
+  running : List (String × Nat) := []
+  /-- A bound on the calls to walk, since each call walks the body again. -/
+  calls : Nat := 5000
+  returns : List Val := []
+  /-- The variables whose address something took. -/
+  shared : List String := []
+  /-- The fields, and `[]` for elements, that another name of the same data
+  may have changed. -/
+  aliased : List String := []
+  /-- Those of them that something set to nil. -/
+  aliasedNil : List String := []
+
+private abbrev W := StateT Walk TM
+
+private def walkAt (s : Span) : W String := do
+  return s!"{(← getThe TState).file}:{s.start.line}:{s.start.col}"
+
+/-- Refuse the package: the code at `s` can fail. -/
+private def hazard {A : Type} (s : Span) (reason : String) : W A := do
+  let at_ ← walkAt s
+  let what := (← get).what
+  throwThe String (s!"{at_}: tolean cannot show that {what} does not panic, exit or run forever: " ++
+    s!"{reason}. Go runs it before any other function, and the output leaves it out")
+
+/-- Go on, and assume that the code at `s` finishes normally. -/
+private def assume (s : Span) (reason : String) : W Unit := do
+  if (← get).assumed.isSome then return
+  let note := s!"{← walkAt s}: {reason}"
+  modify fun w => { w with assumed := some note }
+
+private def deref (s : Span) (v : Val) (what : String) : W Unit := do
+  match v.nil with
+  | .no => pure ()
+  | .zero => hazard s s!"{what} can use a nil pointer, map or function"
+  | .unknown => assume s s!"{what} uses a value that tolean does not follow, which could be nil"
+
+private def namedTypes : List String :=
+  ["int", "int8", "int16", "int32", "int64", "uint", "uint8", "uint16", "uint32", "uint64", "uintptr",
+    "byte", "rune", "float32", "float64", "complex64", "complex128", "bool", "string", "error", "any"]
+
+/-- The type behind the names that the package declares. -/
+private partial def structural (t : Expr) (fuel : Nat := 32) : W Expr := do
+  match t with
+  | .paren _ a => structural a fuel
+  | .ident _ n =>
+    let some td := (← getThe TState).pkg.types.find? (·.name == n) | return t
+    if fuel == 0 then return t
+    structural td.type (fuel - 1)
+  | _ => return t
+
+private def kindOf (v : Val) : W (Option Expr) := v.type.mapM fun t => structural t
+
+private def named (n : String) : Expr := .ident default n
+
+private def isInterface (v : Val) : W Bool := do
+  return match ← kindOf v with
+    | some (.interfaceType ..) => true
+    | some (.ident _ n) => n == "error" || n == "any"
+    | _ => false
+
+private def isFloat (v : Val) : W Bool := do
+  return (← kindOf v) matches some (.ident _ "float32") | some (.ident _ "float64")
+
+private def isUnsigned (v : Val) : W Bool := do
+  let some (.ident _ n) ← kindOf v | return false
+  return ["uint", "uint8", "uint16", "uint32", "uint64", "uintptr", "byte"].contains n
+
+private def arraySize (len : Expr) : W (Option Nat) := do
+  return ((← constantInt len : Option Int)).map (·.toNat)
+
+/-- The zero value of the type. -/
+private partial def zeroVal (t : Expr) (fuel : Nat := 8) : W Val := do
+  let v : Val := { type := some t, nil := .no }
+  if fuel == 0 then return v
+  match ← structural t with
+  | .star .. | .funcType .. | .interfaceType .. => return { v with nil := .zero }
+  | .mapType _ _ e => return { v with nil := .zero, elem := some (← zeroVal e (fuel - 1)) }
+  | .sliceType .. => return { v with nil := .zero, len := some 0 }
+  | .arrayType _ n e => return { v with len := ← arraySize n, elem := some (← zeroVal e (fuel - 1)) }
+  | .structType _ fields =>
+    let fs ← (structFieldNames fields).mapM fun (n, ft) => do return (n, ← zeroVal ft (fuel - 1))
+    return { v with fields := fs }
+  | .ident _ n =>
+    if n == "error" || n == "any" then return { v with nil := .zero }
+    return { v with len := if n == "string" then some 0 else none, nonneg := true }
+  -- A type of another package can be an interface.
+  | _ => return { v with nil := .unknown }
+
+/-- A value of the type that comes from code that the check does not read. -/
+private def unknownVal (t : Option Expr) : W Val := do
+  let some t := t | return {}
+  let nil ← match ← structural t with
+    | .star .. | .funcType .. | .interfaceType .. | .mapType .. => pure Nilness.unknown
+    | .ident _ n => pure (if n == "error" || n == "any" then .unknown else .no)
+    | .selector .. => pure .unknown
+    | _ => pure .no
+  let len ← match ← structural t with
+    | .arrayType _ n _ => arraySize n
+    | _ => pure none
+  return { type := some t, nil, len }
+
+/-- What is left of the facts about a value that a pointer may have changed. -/
+private def degrade (v : Val) : W Val := do
+  if v.nil == .zero then return { type := v.type, nil := .zero }
+  unknownVal v.type
+
+private def throughAlias (key : String) (v : Val) : W Val := do
+  unless (← get).aliased.contains key do return v
+  let u ← degrade v
+  if (← get).aliasedNil.contains key && u.nil == .unknown then return { u with nil := .zero }
+  return u
+
+/-- The variable `name` with the value `v`, which a pointer may have changed. -/
+private def throughShare (name : String) (v : Val) : W Val := do
+  unless (← get).shared.contains name do return v
+  let u ← degrade v
+  if (← get).aliasedNil.contains "*" && u.nil == .unknown then return { u with nil := .zero }
+  return u
+
+private def markAliased (key : String) (value : Option Val := none) : W Unit :=
+  modify fun w => { w with
+    aliased := key :: w.aliased
+    aliasedNil := if value.any (·.nil == .zero) then key :: w.aliasedNil else w.aliasedNil }
+
+/-- `&e` gives a pointer that can change what `e` holds. -/
+private def share (e : Expr) : W Unit := do
+  match unparen e with
+  | .ident _ n => modify fun w => { w with shared := n :: w.shared }
+  | .selector _ _ f => markAliased f
+  | .index .. => markAliased "[]"
+  | _ => pure ()
+
+private def bind (name : String) (v : Val) : W Unit := do
+  if name == "_" then return
+  -- The table's checks read the names of the locals from the translator.
+  modifyThe TState fun s => { s with scopes := match s.scopes with
+    | top :: rest => ({ go := name, lean := name, ty := .nil } :: top) :: rest
+    | [] => [[{ go := name, lean := name, ty := .nil }]] }
+  modify fun w => { w with locals := match w.locals with
+    | top :: rest => ((name, v) :: top) :: rest
+    | [] => [[(name, v)]] }
+
+private def inScope {A : Type} (act : W A) : W A := do
+  let scopes := (← getThe TState).scopes
+  let depth := (← get).locals.length
+  modifyThe TState fun s => { s with scopes := [] :: s.scopes }
+  modify fun w => { w with locals := [] :: w.locals }
+  let result ← act
+  modifyThe TState fun s => { s with scopes }
+  modify fun w => { w with locals := w.locals.drop (w.locals.length - depth) }
+  return result
+
+private def conditional {A : Type} (act : W A) : W A := do
+  modify fun w => { w with branch := w.branch + 1 }
+  let result ← act
+  modify fun w => { w with branch := w.branch - 1 }
+  return result
+
+private def localVal (name : String) : W (Option Val) := do
+  return (← get).locals.findSome? (·.lookup name)
+
+private def version (name : String) : W Nat := do
+  return ((← get).versions.lookup name).getD 0
+
+/-- Give the variable `name` the value `v`. Under a condition, it may also
+keep the value that it had. -/
+private def assign (name : String) (v : Val) : W Unit := do
+  let n ← version name
+  modify fun w => { w with versions := (name, n + 1) :: w.versions }
+  let branch := (← get).branch
+  let merge := fun (old : Val) => if branch == 0 then { v with type := old.type.orElse fun _ => v.type }
+    else old.join v
+  if (← localVal name).isSome then
+    let rec update : List (List (String × Val)) → List (List (String × Val))
+      | [] => []
+      | scope :: rest => match scope.lookup name with
+        | some old => ((name, merge old) :: scope) :: rest
+        | none => scope :: update rest
+    modify fun w => { w with locals := update w.locals }
+  else if let some old := (← get).globals.lookup name then
+    modify fun w => { w with globals := (name, merge old) :: w.globals }
+
+/-- A value that the check no longer follows, after other code got it. -/
+private def forget (name : String) : W Unit := do
+  let some v := (← localVal name).orElse fun _ => none | do
+    if let some old := (← get).globals.lookup name then
+      assign name { type := old.type, nil := old.nil.join .unknown }
+  assign name { type := v.type, nil := v.nil.join .unknown }
+
+/-- The names that the statement assigns as a whole. -/
+private partial def assigned : Stmt → List String
+  | .assign _ _ l _ => l.filterMap fun
+    | .ident _ n => some n
+    | _ => none
+  | .incDec _ _ (.ident _ n) => [n]
+  | .block _ ss => ss.flatMap assigned
+  | .ifStmt _ i _ b e => (i.toList ++ e.toList).flatMap assigned ++ assigned b
+  | .forStmt _ i _ p b => (i.toList ++ p.toList).flatMap assigned ++ assigned b
+  | .range _ _ _ _ _ b => assigned b
+  | .switchStmt _ i _ _ cs => i.toList.flatMap assigned ++ cs.flatMap fun (.mk _ _ b) => b.flatMap assigned
+  | .typeSwitch _ i _ _ cs => i.toList.flatMap assigned ++ cs.flatMap fun (.mk _ _ b) => b.flatMap assigned
+  | _ => []
+
+/-- Whether the statement can leave the loop or function around it. -/
+private partial def leaves : Stmt → Bool
+  | .ret .. | .brk _ => true
+  | .block _ ss => ss.any leaves
+  | .ifStmt _ _ _ b e => leaves b || e.any leaves
+  | .forStmt _ _ _ _ b | .range _ _ _ _ _ b => leaves b
+  | .switchStmt _ _ _ _ cs | .typeSwitch _ _ _ _ cs => cs.any fun (.mk _ _ b) => b.any leaves
+  | _ => false
+
+private partial def hasReturn : Stmt → Bool
+  | .ret .. => true
+  | .block _ ss => ss.any hasReturn
+  | .ifStmt _ _ _ b e => hasReturn b || e.any hasReturn
+  | .forStmt _ _ _ _ b | .range _ _ _ _ _ b => hasReturn b
+  | .switchStmt _ _ _ _ cs | .typeSwitch _ _ _ _ cs => cs.any fun (.mk _ _ b) => b.any hasReturn
+  | _ => false
+
+private def resultExprs (t : Expr) : List Expr :=
+  match t with
+  | .funcType _ _ (some rs) => rs.flatMap fun
+    | .mk _ [] ty _ => [ty]
+    | .mk _ names ty _ => names.map fun _ => ty
+  | _ => []
+
+private def paramExprs (t : Expr) : List (String × Expr) :=
+  match t with
+  | .funcType _ ps _ => fieldNames ps
+  | _ => []
+
+/-- The integer that `e` gives, when the package's constants decide it. -/
+private def known (e : Expr) : W (Option Int) := constantInt e
+
+mutual
+
+/-- The value of `e`, after checking everything that it runs. -/
+private partial def walk (e : Expr) : W Val := do
+  let st ← getThe TState
+  match e with
+  | .paren _ a => walk a
+  | .ident _ n =>
+    if let some v ← localVal n then return ← throughShare n v
+    if st.pkg.values.any (·.name == n) then return ← throughShare n (← global n)
+    if st.pkg.funcs.any (fun f => f.name == n && f.recv.isNone) then return { func := some n, nil := .no }
+    if n == "nil" then return { nil := .zero, len := some 0 }
+    if n == "true" || n == "false" then return { type := some (named "bool"), nil := .no }
+    if n == "iota" then return { type := some (named "int"), nil := .no, nonneg := true }
+    return {}
+  | .lit _ kind raw =>
+    let v : Val := { nil := .no }
+    match kind with
+    | .int => return { v with type := some (named "int"), nonneg := true }
+    | .float => return { v with type := some (named "float64") }
+    | .string => return { v with type := some (named "string"), len := (Eval.stringLit? raw).map (·.utf8ByteSize) }
+    | _ => return v
+  | .funcLit .. => return { literal := some e, nil := .no }
+  | .composite _ t elts => composite t elts
+  | .keyValue _ _ v => walk v
+  | .unary s op a =>
+    if op == "&" then
+      let v ← walk a
+      share a
+      let type := v.type.map fun t => Expr.star s t
+      return { v with type, nil := .no }
+    let v ← walk a
+    if op == "<-" then hazard s "a channel receive can wait forever"
+    return { type := v.type, nil := .no }
+  | .binary s op a b =>
+    let x ← walk a
+    let y ← if op == "&&" || op == "||" then conditional (walk b) else walk b
+    let type := x.type.orElse fun _ => y.type
+    if op == "/" || op == "%" then
+      unless (← isFloat x) || (← isFloat y) do
+        unless (← known b : Option Int).any (· != 0) do hazard s "the divisor can be zero"
+    if op == "<<" || op == ">>" then
+      unless (← isUnsigned y) || (← known b : Option Int).any (0 ≤ ·) do hazard s "the shift count can be negative"
+    if compareOps.contains op then
+      if (op == "==" || op == "!=") && (← isInterface x) && (← isInterface y) then
+        hazard s "comparing two interface values can panic"
+      return { type := some (named "bool"), nil := .no }
+    let nonneg := (op == "+" || op == "*") && x.nonneg && y.nonneg
+    let len := if op == "+" then do some ((← x.len) + (← y.len)) else none
+    return { type, nil := .no, nonneg, len }
+  | .star s a =>
+    let v ← walk a
+    deref s v "reading through a pointer"
+    let type ← match ← kindOf v with
+      | some (.star _ t) => pure (some t)
+      | _ => pure none
+    if v.fields.isEmpty then unknownVal type else return { type, nil := .no, fields := v.fields }
+  | .selector s obj name => selector s obj name
+  | .index s obj key => index s obj key
+  | .sliceExpr s obj lo hi =>
+    let v ← walk obj
+    let mut bounds := []
+    for b in lo.toList ++ hi.toList do
+      discard <| walk b
+      bounds := bounds ++ [← known b]
+    let low : Option Int ← match lo with
+      | some l => known l
+      | none => pure (some 0)
+    let high : Option Int ← match hi with
+      | some h => known h
+      | none => pure (v.len.map Int.ofNat)
+    unless lo.isNone && hi.isNone do
+      let safe := match low, high, v.len with
+        | some l, some h, some n => 0 ≤ l && l ≤ h && h ≤ n
+        | _, _, _ => false
+      unless safe do hazard s "the bounds of a slice expression can be out of range"
+    let len := match low, high with
+      | some l, some h => some (h - l).toNat
+      | _, _ => none
+    let type ← match ← kindOf v with
+      | some (.arrayType sp _ t) => pure (some (Expr.sliceType sp t))
+      | _ => pure v.type
+    return { type, nil := .no, len, elem := v.elem }
+  | .call s callee args spread => call s callee args spread
+  | .typeAssert s obj _ =>
+    discard <| walk obj
+    hazard s "a type assertion with one result can panic"
+  | _ => return {}
+
+private partial def selector (s : Span) (obj : Expr) (name : String) : W Val := do
+  let st ← getThe TState
+  let receiver := match unparen obj with
+    | .star _ a => a
+    | a => a
+  if let .ident _ n := receiver then
+    if (← localVal n).isNone then
+      -- A method expression, as `T.M` or `(*T).M`.
+      if st.pkg.types.any (·.name == n) then return { func := some s!"{n}.{name}", nil := .no }
+      if !st.pkg.values.any (·.name == n) &&
+          ((st.pkg.imports.lookup st.file).getD []).any (·.1 == n) then
+        return {}
+  let v ← walk obj
+  let mut type := v.type
+  if let some (.star _ t) ← kindOf v then
+    deref s v s!"reading '{name}' through a pointer"
+    type := some t
+  else if ← isInterface v then
+    deref s v s!"reading '{name}' of an interface"
+  if let some f := v.fields.lookup name then return ← throughAlias name f
+  if let some (.ident _ n) := type then
+    if st.pkg.funcs.any (·.name == s!"{n}.{name}") then
+      shareReceiver s!"{n}.{name}" obj v
+      return { func := some s!"{n}.{name}", recv := some v, nil := .no }
+  if let some t := type then
+    if let .structType _ fields ← structural t then
+      if let some (_, ft) := (structFieldNames fields).find? (·.1 == name) then
+        return ← unknownVal (some ft)
+      assume s s!"'{name}' can come through an embedded pointer"
+  return {}
+
+/-- The value of `obj[key]`, after checking that the index cannot panic. -/
+private partial def index (s : Span) (obj key : Expr) : W Val := do
+  let st ← getThe TState
+  -- An instantiation of a generic function.
+  if let .ident _ n := unparen obj then
+    if (← localVal n).isNone && st.pkg.funcs.any (·.name == n) then return { func := some n, nil := .no }
+  let v ← walk obj
+  let k ← walk key
+  let mut kind ← kindOf v
+  if let some (.star _ t) := kind then
+    deref s v "indexing through a pointer"
+    kind := some (← structural t)
+  match kind with
+  | some (.mapType _ keyType elemType) =>
+    let keyKind ← structural keyType
+    let hashable := match keyKind with
+      | .ident _ n => n != "error" && n != "any"
+      | .star .. => true
+      | _ => false
+    unless hashable || (key matches .lit ..) || (← known key : Option Int).isSome do
+      hazard s "a map key of this type can be a value that cannot be hashed"
+    -- A key that is missing gives the zero value.
+    let zero ← zeroVal elemType
+    throughAlias "[]" (match v.elem with
+      | some x => x.join zero
+      | none => zero)
+  | some (.sliceType _ t) | some (.arrayType _ _ t) =>
+    checkBounds s obj v key k
+    match v.elem with
+    | some x => throughAlias "[]" x
+    | none => unknownVal (some t)
+  | some (.ident _ "string") =>
+    checkBounds s obj v key k
+    return { type := some (named "byte"), nil := .no, nonneg := true }
+  | _ => hazard s "an index into a value that tolean does not follow can panic"
+
+private partial def checkBounds (s : Span) (obj : Expr) (v : Val) (key : Expr) (k : Val) : W Unit := do
+  if let some i := (← known key : Option Int) then
+    unless v.len.any (fun n => 0 ≤ i && i < n) do hazard s "the index can be out of range"
+    return
+  if k.bound.any (fun b => v.len.any (b ≤ ·)) then return
+  if let (some (name, at_), .ident _ n) := (k.within, unparen obj) then
+    if name == n && at_ == (← version n) then return
+  if let some (.ident _ t) ← kindOf k then
+    if (t == "byte" || t == "uint8") && v.len.any (256 ≤ ·) then return
+  hazard s "the index can be out of range"
+
+private partial def composite (t : Option Expr) (elts : List Expr) : W Val := do
+  let kind ← t.mapM fun t => structural t
+  let mut values := []
+  let mut position := 0
+  let mut length := 0
+  for e in elts do
+    match e with
+    | .keyValue s k v =>
+      let x ← element kind v
+      match kind with
+      | some (.mapType _ keyType _) =>
+        discard <| element (some (.sliceType default keyType)) k
+        let keyKind ← structural keyType
+        let hashable := match keyKind with
+          | .ident _ n => n != "error" && n != "any"
+          | _ => false
+        unless hashable || (k matches .lit ..) || (← known k : Option Int).isSome do
+          hazard s "a map key of this type can be a value that cannot be hashed"
+        values := values ++ [(none, x)]
+      | some (.sliceType ..) | some (.arrayType ..) =>
+        position := ((← known k : Option Int).map (·.toNat)).getD position + 1
+        values := values ++ [(none, x)]
+      | _ =>
+        -- The key of a struct literal is the name of a field.
+        match k with
+        | .ident _ n => values := values ++ [(some n, x)]
+        | k =>
+          discard <| walk k
+          values := values ++ [(none, x)]
+    | e =>
+      values := values ++ [(none, ← element kind e)]
+      position := position + 1
+    length := max length position
+  let elem := match values.map (·.2) with
+    | [] => none
+    | x :: xs => some (xs.foldl Val.join x)
+  let v : Val := { type := t, nil := .no }
+  match kind with
+  | some (.sliceType _ _) =>
+    return { v with len := some length, elem }
+  | some (.arrayType _ n et) =>
+    let size ← arraySize n
+    let zero ← zeroVal et
+    let full := size == some values.length
+    return { v with len := size, elem := some (match elem with
+      | some x => if full then x else x.join zero
+      | none => zero) }
+  | some (.mapType ..) => return { v with elem }
+  | some (.structType _ fields) =>
+    let names := structFieldNames fields
+    let fs ← names.zipIdx.mapM fun ((name, ft), i) => do
+      let given := (values.find? (·.1 == some name)).map (·.2)
+      let given := given.orElse fun _ => do
+        let (none, x) ← values[i]? | none
+        some x
+      let value ← match given with
+        | some x => pure { x with type := some ft }
+        | none => zeroVal ft
+      return (name, value)
+    return { v with fields := fs }
+  | _ => return v
+
+/-- An element of a composite literal, which can leave out its type. -/
+private partial def element (outer : Option Expr) (e : Expr) : W Val := do
+  let inner := match outer with
+    | some (.sliceType _ t) | some (.arrayType _ _ t) | some (.mapType _ _ t) => some t
+    | _ => none
+  match e with
+  | .composite _ none elts =>
+    match inner with
+    | some (.star s t) =>
+      let v ← composite (some t) elts
+      return { v with type := some (.star s t) }
+    | _ => composite inner elts
+  | e =>
+    let v ← walk e
+    return { v with type := v.type.orElse fun _ => inner }
+
+private partial def arguments (args : List Expr) : W (List Val) := args.mapM walk
+
+/-- Code that the check does not read runs with `args`. It can change what a
+pointer or a map among them holds. -/
+private partial def external (s : Span) (reason : String) (args : List Expr) : W Val := do
+  for a in args do
+    let a := match unparen a with
+      | .unary _ "&" x => x
+      | x => x
+    if let .ident _ n := a then forget n
+    if let .funcLit _ _ body := a then
+      for n in assigned body do forget n
+  markAliased "[]"
+  assume s reason
+  return {}
+
+private partial def call (s : Span) (callee : Expr) (args : List Expr) (spread : Bool) : W Val := do
+  let st ← getThe TState
+  match unparen callee with
+  | .ident _ n =>
+    if let some v ← localVal n then return ← apply s v args
+    if st.pkg.values.any (·.name == n) then return ← apply s (← global n) args
+    if st.pkg.funcs.any (fun f => f.name == n && f.recv.isNone) ||
+        ((← get).deferred.lookup n).isSome then
+      return ← invoke s n none args
+    if st.pkg.types.any (·.name == n) then return ← convert s (named n) args
+    if namedTypes.contains n then return ← convert s (named n) args
+    builtinCall s n args spread
+  | .funcLit _ type body => inline s type body args
+  | .selector _ obj fn =>
+    if let .ident _ q := unparen obj then
+      if (← localVal q).isNone && !st.pkg.values.any (·.name == q) && !st.pkg.types.any (·.name == q) then
+        if let some path := ((st.pkg.imports.lookup st.file).getD []).lookup q then
+          return ← library s q path fn args
+    method s obj fn args
+  | .index _ f _ =>
+    -- A generic function with a type argument, or an element that is a function.
+    if let .ident _ n := unparen f then
+      if st.pkg.funcs.any (·.name == n) then return ← invoke s n none args
+    let v ← walk callee
+    apply s v args
+  | .star .. | .sliceType .. | .arrayType .. | .mapType .. | .funcType .. =>
+    convert s (unparen callee) args
+  | c =>
+    let v ← walk c
+    apply s v args
+
+/-- A call of a function value. -/
+private partial def apply (s : Span) (f : Val) (args : List Expr) : W Val := do
+  if let some (.funcLit _ type body) := f.literal then return ← inline s type body args
+  if let some n := f.func then return ← invoke s n f.recv args
+  discard <| arguments args
+  deref s f "calling a function value"
+  external s "tolean does not follow this function value" args
+
+/-- A method with a pointer receiver can assign all of a variable that is not
+a struct, so its facts no longer hold. -/
+private partial def shareReceiver (method : String) (obj : Expr) (v : Val) : W Unit := do
+  let some f := (← getThe TState).pkg.funcs.find? (·.name == method) | return
+  let some (_, t) := f.recv | return
+  if f.pointerReceiver && !((← kindOf v) matches some (.star ..)) &&
+      !((← structural (named t)) matches .structType ..) then
+    share obj
+
+private partial def method (s : Span) (obj : Expr) (fn : String) (args : List Expr) : W Val := do
+  let st ← getThe TState
+  -- A method expression takes its receiver first.
+  let receiver := match unparen obj with
+    | .star _ a => a
+    | a => a
+  if let .ident _ n := receiver then
+    if (← localVal n).isNone && st.pkg.types.any (·.name == n) then
+      let r :: rest := args | return ← external s s!"'{n}.{fn}' has no receiver here" args
+      return ← invoke s s!"{n}.{fn}" (some (← walk r)) rest
+  let v ← walk obj
+  let mut type := v.type
+  let mut pointer := false
+  if let some (.star _ t) ← kindOf v then
+    type := some t
+    pointer := true
+  if let some (.ident _ n) := type then
+    if let some f := st.pkg.funcs.find? (·.name == s!"{n}.{fn}") then
+      -- A value receiver reads through the pointer at once.
+      if pointer && !f.pointerReceiver then deref s v s!"calling '{fn}'"
+      let result ← invoke s f.name (some { v with type := some (named n) }) args (pointer := pointer)
+      shareReceiver f.name obj v
+      return result
+    if ((← get).deferred.lookup s!"{n}.{fn}").isSome then return ← invoke s s!"{n}.{fn}" (some v) args
+  if pointer || (← isInterface v) then deref s v s!"calling '{fn}'"
+  if let some f := v.fields.lookup fn then return ← apply s f args
+  discard <| arguments args
+  external s s!"tolean does not know what the method '{fn}' does" (obj :: args)
+
+private partial def library (s : Span) (q path fn : String) (args : List Expr) : W Val := do
+  let st ← getThe TState
+  let values ← arguments args
+  if st.cfg.erasePackages.contains q then return {}
+  let exits := [("os", ["Exit"]), ("syscall", ["Exit"]), ("runtime", ["Goexit"]),
+    ("log", ["Fatal", "Fatalf", "Fatalln", "Panic", "Panicf", "Panicln"])]
+  if (exits.lookup path).any (·.contains fn) then hazard s s!"{q}.{fn} stops the program"
+  let call := s!"tolean does not know what {q}.{fn} does"
+  if path == "regexp" && (fn == "MustCompile" || fn == "MustCompilePOSIX") then
+    let [.lit _ .string raw] := args | return ← external s call args
+    let some text := Eval.stringLit? raw | return ← external s call args
+    let cs := text.toList
+    if regexpBroken (cs.length + 1) 0 true cs then hazard s "regexp.MustCompile refuses this pattern"
+    unless cs.length ≤ 1000 && regexpOK (cs.length + 1) 0 0 cs do
+      assume s "tolean does not check this regular expression"
+    return { nil := .no }
+  if let some rule ← (dropRule q fn : TM _) then
+    if rule == .repeatString then
+      if let some n := args[1]? then
+        if (← known n : Option Int).any (· < 0) then hazard s "strings.Repeat panics on a negative count"
+    let printable ← if rule == .format then values.allM (fun v => do return v.literal.isNone && !(← isInterface v))
+      else pure true
+    if (← (safeCall rule args : TM _)) && printable then return ← libraryResult path fn
+    return ← external s call args
+  if startupCalls.any (fun (p, names) => p == path && names.contains fn) then
+    return ← libraryResult path fn
+  external s call args
+
+private partial def libraryResult (path fn : String) : W Val := do
+  let type := match path with
+    | "math" => some (named "float64")
+    | "errors" => some (named "error")
+    | "fmt" => if fn == "Errorf" then some (named "error") else if fn.startsWith "S" then some (named "string") else none
+    | "strings" => if ["ToUpper", "ToLower", "Replace", "ReplaceAll", "Join", "TrimSpace", "Repeat"].contains fn then
+        some (named "string") else none
+    | "strconv" => if ["Itoa", "Quote", "FormatInt", "FormatBool"].contains fn then some (named "string") else none
+    | _ => none
+  return { type, nil := .no }
+
+private partial def convert (s : Span) (target : Expr) (args : List Expr) : W Val := do
+  let [a] := args | discard <| arguments args; external s "this conversion is not known" args
+  let v ← walk a
+  let mut kind ← structural target
+  if let .star _ t := kind then kind := ← structural t
+  if let .arrayType _ n _ := kind then
+    unless (← kindOf v) matches some (.arrayType ..) do
+      let size ← arraySize n
+      unless size.any (fun n => v.len.any (n ≤ ·)) do
+        hazard s "a conversion of a slice to an array can panic"
+  return { v with type := some target }
+
+private partial def builtinCall (s : Span) (n : String) (args : List Expr) (spread : Bool) : W Val := do
+  let int : Val := { type := some (named "int"), nil := .no, nonneg := true }
+  match n, args with
+  | "panic", _ =>
+    discard <| arguments args
+    hazard s "it calls panic"
+  | "make", t :: sizes =>
+    let mut len : Option Nat := some 0
+    for (a, i) in sizes.zipIdx do
+      let v ← walk a
+      match (← known a : Option Int) with
+      | some k =>
+        if k < 0 || 2 ^ 48 ≤ k then hazard s "the size of make is out of range"
+        if 2 ^ 24 ≤ k then assume s "this allocation is large"
+        if i == 0 then len := some k.toNat
+      | none =>
+        if i == 0 then len := none
+        unless v.nonneg do
+          if (unparen a) matches .call .. then assume s "tolean does not follow the size of this make"
+          else hazard s "the size of make can be negative"
+    let v : Val := { type := some t, nil := .no }
+    match ← structural t with
+    | .sliceType _ e => return { v with len, elem := some (← zeroVal e) }
+    | _ => return v
+  | "new", [t] =>
+    let .star _ type ← pure (Expr.star s t) | return {}
+    let v ← zeroVal type
+    return { type := some (Expr.star s type), nil := .no, fields := v.fields }
+  | "append", dst :: rest =>
+    let d ← walk dst
+    let values ← arguments rest
+    let len := if spread then none else d.len.map (· + rest.length)
+    -- An empty slice has no element that the result could keep.
+    let old := if d.len == some 0 then [] else d.elem.toList
+    let elem := if spread || (old.isEmpty && d.len != some 0) then none else match old ++ values with
+      | x :: xs => some (xs.foldl Val.join x)
+      | [] => none
+    return { type := d.type, nil := .no, len, elem }
+  | "len", [a] | "cap", [a] =>
+    let v ← walk a
+    return { int with bound := none, len := none, within := none, literal := none, func := none, nonneg := true, elem := v.len.map fun _ => int }
+  | _, _ =>
+    let values ← arguments args
+    if n == "copy" then markAliased "[]"
+    if ["print", "println", "recover", "copy", "delete", "clear", "close", "min", "max", "complex",
+        "real", "imag"].contains n then
+      return { type := values.head?.bind (·.type), nil := .no }
+    external s s!"tolean does not know the function '{n}'" args
+
+/-- A call of the function or method `name` of the package. -/
+private partial def invoke (s : Span) (name : String) (recv : Option Val) (args : List Expr)
+    (pointer : Bool := false) : W Val := do
+  let st ← getThe TState
+  let values ← arguments args
+  if let some skipped := (← get).deferred.lookup name then
+    if skipped.any exitNames.contains then
+      hazard s s!"'{name}' can panic or exit"
+    return ← external s s!"tolean does not read all of '{name}'" args
+  let some f := st.pkg.funcs.find? (·.name == name) | return ← external s s!"tolean does not find '{name}'" args
+  if let some (_, depth) := (← get).running.find? (·.1 == name) then
+    if depth == (← get).branch then hazard s s!"'{name}' calls itself without a condition"
+    return ← external s s!"'{name}' is recursive" args
+  if (← get).calls == 0 then return ← external s "there are too many calls to follow" args
+  let file := st.file
+  let scopes := st.scopes
+  let saved ← get
+  modifyThe TState fun t => { t with file := f.file, scopes := [[]] }
+  modify fun w => { w with
+    locals := [[]], returns := [], running := (name, w.branch) :: w.running, calls := w.calls - 1 }
+  if let (some (r, t), some v) := (f.recv, recv) then
+    let type := if f.pointerReceiver then Expr.star default (named t) else named t
+    bind r { v with type := some type, nil := if pointer && f.pointerReceiver then v.nil else .no }
+  for ((x, t), i) in f.params.zipIdx do
+    let v ← match t with
+      | .ellipsis sp et => pure { type := some (.sliceType sp et), nil := .no, len := some (values.length - i) : Val }
+      | _ => match values[i]? with
+        | some v => pure { v with type := some t }
+        | none => unknownVal (some t)
+    bind x v
+  runStmt f.body
+  let returned := (← get).returns
+  modify fun w => { w with
+    locals := saved.locals, returns := saved.returns, running := saved.running, branch := saved.branch }
+  modifyThe TState fun t => { t with file, scopes }
+  result returned f.results
+
+private partial def result (returned : List Val) (types : List Expr) : W Val := do
+  match returned, types with
+  | v :: vs, [t] => return { vs.foldl Val.join v with type := some t }
+  | _, [t] => unknownVal (some t)
+  | _, _ => return {}
+
+/-- A call of a function literal, which sees the locals around it. -/
+private partial def inline (s : Span) (type : Expr) (body : Stmt) (args : List Expr) : W Val := do
+  let values ← arguments args
+  if (← get).calls == 0 then return ← external s "there are too many calls to follow" args
+  let saved ← get
+  modify fun w => { w with returns := [], calls := w.calls - 1 }
+  inScope do
+    for ((x, t), i) in (paramExprs type).zipIdx do
+      bind x (← match values[i]? with
+        | some v => pure { v with type := some t }
+        | none => unknownVal (some t))
+    runStmt body
+  let returned := (← get).returns
+  modify fun w => { w with returns := saved.returns, branch := saved.branch }
+  result returned (resultExprs type)
+
+/-- The value of the package variable `name`. Its first value is walked
+when something first needs it, as Go orders initialization. -/
+private partial def global (name : String) : W Val := do
+  if let some v := (← get).globals.lookup name then return v
+  let st ← getThe TState
+  let some d := st.pkg.values.find? (·.name == name) | return {}
+  -- A constant, or a variable without a value.
+  modify fun w => { w with globals := (name, {}) :: w.globals }
+  let file := st.file
+  let scopes := st.scopes
+  let saved ← get
+  modifyThe TState fun t => { t with file := d.file, scopes := [[]] }
+  modify fun w => { w with
+    locals := [[]], branch := 0, running := [], returns := [], assumed := none,
+    what := s!"the first value of the package-level variable '{name}'" }
+  let value ← match d.value with
+    | some e => do
+      let v ← walk e
+      -- One call gives several variables.
+      let several := d.type.isNone && (e matches .call ..) &&
+        st.pkg.values.any fun u => u.name != name && u.span.start.line == d.span.start.line &&
+          u.span.start.col == d.span.start.col && u.value.isNone
+      let v := if several then {} else v
+      pure (match d.type with
+        | some t => { v with type := some t }
+        | none => v)
+    | none => match d.type with
+      | some t => do
+        -- The other names of one call share its result.
+        let shared := st.pkg.values.any fun u => u.file == d.file && u.value.isSome &&
+          u.span.start.line == d.span.start.line && u.span.start.col == d.span.start.col
+        if shared then unknownVal (some t) else zeroVal t
+      | none => pure {}
+  if let some note := (← get).assumed then
+    let line := s!"-- tolean: assumes that the first value of the package-level variable '{name}' " ++
+      s!"finishes normally ({note})"
+    modify fun w => { w with notes := w.notes ++ [line] }
+  modify fun w => { w with
+    locals := saved.locals, branch := saved.branch, running := saved.running,
+    returns := saved.returns, assumed := saved.assumed, what := saved.what,
+    globals := (name, value) :: w.globals }
+  modifyThe TState fun t => { t with file, scopes }
+  return value
+
+/-- Assign `v` to `target`, after checking that the write cannot panic. -/
+private partial def store (target : Expr) (v : Val) : W Unit := do
+  match unparen target with
+  | .ident _ "_" => pure ()
+  | .ident _ n =>
+    if (← localVal n).isNone && (← getThe TState).pkg.values.any (·.name == n) then discard <| global n
+    assign n v
+  | .selector s obj name =>
+    let x ← walk obj
+    let pointer := (← kindOf x) matches some (.star ..)
+    if pointer then deref s x s!"writing '{name}' through a pointer"
+    if pointer || !(unparen obj matches .ident ..) then markAliased name v
+    if let .ident _ n := unparen obj then
+      let fields := x.fields.map fun (f, old) => (f, if f == name then v else old)
+      let old := x.fields.lookup name
+      unless old.isNone do assign n { x with fields }
+  | .index s obj key =>
+    let x ← walk obj
+    let kind ← kindOf x
+    if let some (.mapType ..) := kind then
+      discard <| index s obj key
+      match x.nil with
+      | .no => pure ()
+      | .zero => hazard s "a write into a nil map panics"
+      | .unknown => assume s "tolean does not follow this map, which could be nil"
+    else discard <| index s obj key
+    if v.nil != .no || (← kindOf v) matches some (.sliceType ..) then markAliased "[]" v
+    if let .ident _ n := unparen obj then
+      assign n { x with elem := some (match x.elem with
+        | some old => old.join v
+        | none => v) }
+  | .star s a =>
+    let x ← walk a
+    deref s x "writing through a pointer"
+    for (f, _) in v.fields do markAliased f
+    markAliased "[]"
+    if v.nil == .zero then markAliased "*" v
+    if let .ident _ n := unparen a then forget n
+  | t => discard <| walk t
+
+private partial def runStmts (ss : List Stmt) : W Unit := do
+  for s in ss do runStmt s
+
+private partial def runStmt (s : Stmt) : W Unit := do
+  match s with
+  | .block _ ss => inScope (runStmts ss)
+  | .expr _ e => discard <| walk e
+  | .assign sp op lhs rhs =>
+    let commaOk := lhs.length == 2 && rhs.length == 1
+    let values ← rhs.mapM fun r => match unparen r with
+      | .typeAssert _ x _ => if commaOk then walk x else walk r
+      | _ => walk r
+    let several := lhs.length != rhs.length
+    for (l, i) in lhs.zipIdx do
+      let mut v := if several then {} else (values[i]?).getD {}
+      if op != "=" && op != ":=" then
+        let [r] := rhs | pure ()
+        v ← walk (.binary sp (op.dropEnd 1).toString l r)
+      if op == ":=" then
+        let .ident _ n := l | pure ()
+        if ((← get).locals.head?.bind (·.lookup n)).isSome then assign n v else bind n v
+      else store l v
+  | .incDec sp _ target =>
+    discard <| walk target
+    store target { type := some (named "int"), nil := .no }
+    discard <| pure sp
+  | .decl _ (.mk _ _ specs) =>
+    for spec in specs do
+      let .value _ names type values := spec | pure ()
+      let vs ← arguments values
+      for (n, i) in names.zipIdx do
+        let v ← match vs[i]?, type with
+          | some v, some t => pure { v with type := some t }
+          | some v, none => pure (if names.length == vs.length then v else {})
+          | none, some t => if vs.isEmpty then zeroVal t else unknownVal (some t)
+          | none, none => pure {}
+        bind n v
+  | .ret _ results =>
+    let vs ← arguments results
+    if let [v] := vs then modify fun w => { w with returns := w.returns ++ [v] }
+    else modify fun w => { w with returns := w.returns ++ [{}] }
+  | .brk _ | .cont _ => pure ()
+  | .ifStmt _ init cond body els =>
+    inScope do
+      if let some i := init then runStmt i
+      discard <| walk cond
+      conditional (runStmt body)
+      if let some e := els then conditional (runStmt e)
+    -- What follows a `return` under a condition runs under it too.
+    if hasReturn s then modify fun w => { w with branch := w.branch + 1 }
+  | .forStmt sp init cond post body => inScope do
+    if let some i := init then runStmt i
+    -- `for i := a; i < b; i++` with `a` and the step not negative.
+    let mut counted := false
+    if let (some (.assign _ ":=" [.ident _ i] [a]), some (.binary _ op (.ident _ j) stop), some step) :=
+        (init, cond, post) then
+      let up := match step with
+        | .incDec _ "++" (.ident _ k) => k == i
+        | .assign _ "+=" [.ident _ k] [d] => k == i && (d matches .lit _ .int _)
+        | _ => false
+      let start : Option Int ← known a
+      if up && i == j && (op == "<" || op == "<=") && start.any (0 ≤ ·) && !(assigned body).contains i then
+        let extra := if op == "<=" then 1 else 0
+        let limit : Option Int ← known stop
+        if let some b := limit then
+          if b < 2 ^ 24 then
+            counted := true
+            assign i { type := some (named "int"), nil := .no, nonneg := true, bound := some (b.toNat + extra) }
+        else if let .call _ (.ident _ "len") [x] false := unparen stop then
+          if op == "<" then
+            counted := true
+            let v ← walk x
+            let within ← match unparen x with
+              | .ident _ t => do
+                if (assigned body).contains t then pure none else pure (some (t, ← version t))
+              | _ => pure none
+            assign i { type := some (named "int"), nil := .no, nonneg := true, bound := v.len, within }
+    unless counted do
+      if let some c := cond then discard <| walk c
+      let forever := match cond with
+        | none => true
+        | some (.ident _ "true") => true
+        | _ => false
+      let idents := stmtIdents body
+      if forever && !leaves body && !idents.any ["panic", "Exit", "Fatal", "Fatalf"].contains then
+        hazard sp "this loop does not end"
+      assume sp "tolean cannot show that this loop ends"
+    -- A later run of the body sees what an earlier one assigned.
+    for n in assigned body do
+      if !counted then forget n
+    -- The second walk sees what the calls of the first one changed.
+    conditional (runStmt body)
+    conditional (runStmt body)
+    if !counted then
+      if let some p := post then conditional (runStmt p)
+    if hasReturn body then modify fun w => { w with branch := w.branch + 1 }
+  | .range sp op key value iterable body => inScope do
+    let v ← walk iterable
+    let mut kind ← kindOf v
+    if let some (.star _ t) := kind then
+      deref sp v "a range through a pointer"
+      kind := some (← structural t)
+    let int : Val := { type := some (named "int"), nil := .no, nonneg := true }
+    let (k, x) ← match kind with
+      | some (.sliceType _ t) | some (.arrayType _ _ t) => do
+        let within ← match unparen iterable with
+          | .ident _ n => do
+            if (assigned body).contains n then pure none else pure (some (n, ← version n))
+          | _ => pure none
+        let element ← match v.elem with
+          | some e => pure e
+          | none => unknownVal (some t)
+        pure ({ int with bound := v.len, within }, element)
+      | some (.mapType _ kt vt) =>
+        let element ← match v.elem with
+          | some e => pure e
+          | none => unknownVal (some vt)
+        pure (← unknownVal (some kt), element)
+      | some (.ident _ "string") => pure ({ int with bound := v.len }, { type := some (named "rune"), nil := .no })
+      | some (.ident _ _) => do
+        let limit : Option Int ← known iterable
+        let short := limit.any (· < 2 ^ 24) || (unparen iterable matches .call _ (.ident _ "len") ..)
+        unless short do assume sp "this loop can run very long"
+        pure ({ int with bound := limit.map (·.toNat) }, {})
+      | _ =>
+        assume sp "tolean does not know what this loop ranges over"
+        pure ({}, {})
+    for (target, val) in [(key, k), (value, x)] do
+      let some target := target | continue
+      if op == some ":=" then
+        let .ident _ n := target | continue
+        bind n val
+      else store target val
+    for n in assigned body do
+      let some old ← localVal n | pure ()
+      if old.nil != .no then forget n
+    -- The body of a range over an empty slice never runs.
+    unless (kind matches some (.sliceType ..)) && v.len == some 0 do
+      conditional (runStmt body)
+      conditional (runStmt body)
+    if hasReturn body then modify fun w => { w with branch := w.branch + 1 }
+  | .switchStmt _ init tag _ clauses => do
+    inScope do
+      if let some i := init then runStmt i
+      if let some t := tag then discard <| walk t
+      for (.mk _ exprs body) in clauses do
+        conditional <| inScope do
+          discard <| arguments (exprs.getD [])
+          runStmts body
+    if hasReturn s then modify fun w => { w with branch := w.branch + 1 }
+  | .typeSwitch _ init guard _ clauses => do
+    inScope do
+      if let some i := init then runStmt i
+      let (name, subject) := match guard with
+        | .assign _ ":=" [.ident _ n] [.typeAssert _ x none] => (some n, some x)
+        | .expr _ (.typeAssert _ x none) => (none, some x)
+        | _ => (none, none)
+      if let some x := subject then discard <| walk x
+      for (.mk _ _ body) in clauses do
+        conditional <| inScope do
+          if let some n := name then bind n {}
+          runStmts body
+    if hasReturn s then modify fun w => { w with branch := w.branch + 1 }
+  | .deferStmt _ e => conditional (discard <| walk e)
+
+end
+
+/-- Walk the variables and `init` functions of the package. Gives the comment
+lines for what the walk assumes, and refuses what can fail. `deferred` gives
+the functions whose bodies the parser skipped, with the names in them. -/
+private def checkInitialization (pkg : Pkg) (cfg : Config) (decls : List Decl)
+    (deferred : List (String × List String))
+    (skippedInits : List (String × Span × List String)) : Except String (List String) := do
+  let reached := closure pkg cfg.roots
+  let all : W Unit := do
+    for v in pkg.values do
+      if v.keyword != "var" then continue
+      if v.name != "_" && reached.contains v.name then
+        -- The translation of a variable that the roots reach keeps its panics.
+        let before ← get
+        let scopes := (← getThe TState).scopes
+        let file := (← getThe TState).file
+        tryCatch (discard <| global v.name) fun _ => do
+          set { before with globals := (v.name, {}) :: before.globals }
+          modifyThe TState fun t => { t with file, scopes }
+      else if v.name == "_" then
+        let some e := v.value | continue
+        modifyThe TState fun t => { t with file := v.file, scopes := [[]] }
+        modify fun w => { w with
+          locals := [[]], branch := 0, running := [], returns := [], assumed := none
+          what := "the first value of the package-level variable '_'" }
+        discard <| walk e
+        if let some note := (← get).assumed then
+          modify fun w => { w with notes := w.notes ++
+            [s!"-- tolean: assumes that the first value of the package-level variable '_' finishes normally ({note})"] }
+      else discard <| global v.name
+    -- The parser skipped these bodies, so only their names are known.
+    for (file, span, names) in skippedInits do
+      modifyThe TState fun t => { t with file }
+      modify fun w => { w with assumed := none, what := "this 'init' function" }
+      if names.any exitNames.contains then hazard span "it can panic or exit"
+      assume span "tolean does not read all of its body"
+      if let some note := (← get).assumed then
+        let line := s!"-- tolean: assumes that the 'init' function at {file}:{span.start.line}:{span.start.col} " ++
+          s!"finishes normally ({note})"
+        modify fun w => { w with notes := w.notes ++ [line] }
+    for f in pkg.funcs do
+      unless f.name == "init" && f.recv.isNone do continue
+      modifyThe TState fun t => { t with file := f.file, scopes := [[]] }
+      modify fun w => { w with
+        locals := [[]], branch := 0, running := [], returns := [], assumed := none
+        what := "this 'init' function" }
+      runStmt f.body
+      if let some note := (← get).assumed then
+        let line := s!"-- tolean: assumes that the 'init' function at {f.file}:{f.span.start.line}:{f.span.start.col} " ++
+          s!"finishes normally ({note})"
+        modify fun w => { w with notes := w.notes ++ [line] }
+  let prog := Eval.program decls
+  let start : TState := {
+    pkg, cfg
+    goConsts := Eval.constEnv (Eval.packageConsts prog.names prog.types [] decls)
+    goNames := prog.names
+    goTypes := prog.types }
+  let ((_, walked), _) ← (all.run { deferred }).run start
+  return walked.notes
+
 def translatePkg (pkg : Pkg) (cfg : Config) (ns : String) (sources : List String)
     (idents : List String := []) (decls : List Decl := []) : Except String String := do
   let reached := closure pkg cfg.roots
@@ -4342,10 +5067,18 @@ def translate (files : List (String × String)) (cfg : Config) (ns : String) : E
       | _ => none
     | .error _ => []
   -- The proved path reads the pointers in the owner form.
-  let text ← translatePkg pkg cfg ns (files.map (·.1)) idents (Pointers.lower (parsed.flatMap (·.2.decls)))
+  let decls := Pointers.lower (parsed.flatMap (·.2.decls))
+  let text ← translatePkg pkg cfg ns (files.map (·.1)) idents decls
   -- After the translation, whose errors say more.
-  checkInitialization all cfg refused
-  return text
+  let skipped := (deferred.map (·.2)).filter (fun d => refused.contains d.name)
+  let inits := deferred.filter (·.2.name == "init")
+  let notes ← checkInitialization all cfg decls (skipped.map fun d => (d.name, d.skipped))
+    (inits.map fun (path, d) => (path, d.error.span, d.skipped))
+  -- The notes follow the first line, which says where the output comes from.
+  let (first, rest) := match text.splitOn "\n" with
+    | first :: rest => (first, rest)
+    | [] => (text, [])
+  return "\n".intercalate (first :: notes ++ rest)
 
 /-- The exported top-level functions of a package: the default roots. -/
 def exportedFunctions (files : List (String × String)) : Except String (List String) := do
