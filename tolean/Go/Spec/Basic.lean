@@ -32,6 +32,7 @@ inductive Panic where
   | nilMapWrite
   | divideByZero
   | negativeShift
+  | sliceToArray
 deriving DecidableEq, Repr, Inhabited
 
 /-! ### Strings as bytes
@@ -80,6 +81,25 @@ def sliceLen {α : Type _} (xs : List α) : Int := xs.length
 first (`sliceFault`). -/
 def sliceAt {α : Type _} (xs : List α) (i : Int) (z : α) : α := xs.getD i.toNat z
 
+/-- Integer division or remainder (Go specification, "Integer operators").
+The caller passes `Int.tdiv` or `Int.tmod`. Go panics for a zero divisor. -/
+def checkedDivision {m : Type → Type} [Monad m] [MonadExceptOf Panic m]
+    (op : Int → Int → Int) (a b : Int) : m Int :=
+  if b == 0 then throw Panic.divideByZero else pure (wrap64 (op a b))
+
+/-- Go specification, "Integer operators". A negative count panics. On a
+64-bit signed integer a larger count than 64 changes no more bits. -/
+def checkedShift {m : Type → Type} [Monad m] [MonadExceptOf Panic m]
+    (left : Bool) (x n : Int) : m Int := do
+  if n < 0 then throw Panic.negativeShift
+  let k := min 64 n.toNat
+  return if left then wrap64 (x * 2 ^ k) else x / 2 ^ k
+
+/-- `s[i]` as a step that can panic (Go specification, "Index expressions"). -/
+def checkedByte {m : Type → Type} [Monad m] [MonadExceptOf Panic m]
+    (s : String) (i : Int) : m Int :=
+  if let some p := indexFault s i then throw p else pure (byteAt s i)
+
 /-- `xs[i] = v` on a slice: the list with `v` at index `i`. An index out of
 range leaves the list as it is, and the translation tests the index first
 (`sliceFault`). -/
@@ -99,6 +119,21 @@ def sliceFrom {α : Type _} (xs : List α) (a : Int) : List α := xs.drop a.toNa
 `0 ≤ a ≤ len(xs)`. -/
 def sliceFromFault {α : Type _} (xs : List α) (a : Int) : Option Panic :=
   if 0 ≤ a ∧ a ≤ sliceLen xs then none else some .sliceOutOfRange
+
+/-- Go specification, "Conversions from slice to array or array pointer".
+An array value copies the first n elements. The check uses the length,
+not the capacity. A conversion to an array pointer would share storage. -/
+def checkedArray {m : Type → Type} [Monad m] [MonadExceptOf Panic m] {α : Type}
+    (n : Nat) (xs : List α) : m (Vector α n) :=
+  if h : n ≤ xs.length then
+    pure ⟨(xs.take n).toArray, by simp [Nat.min_eq_left h]⟩
+  else throw Panic.sliceToArray
+
+/-- The simple slice expression with no high bound (Go specification,
+"Slice expressions"). The default high bound is the length, not the capacity. -/
+def checkedSuffix {m : Type → Type} [Monad m] [MonadExceptOf Panic m] {α : Type}
+    (xs : List α) (i : Int) : m (List α) :=
+  if let some p := sliceFromFault xs i then throw p else pure (sliceFrom xs i)
 
 /-- `xs[i]` of a slice, as a step that panics when `i` is out of range. The
 translation uses it outside the proved subset. -/
@@ -178,6 +213,11 @@ instance : DecidableEq GoError := GoError.decEq
 
 /-- Go's `error`; `none` is `nil`. -/
 abbrev error := Option GoError
+
+/-- Calling Error on a nil interface panics (Go specification, "Selectors").
+Only for a discarded message in the abstract error model. -/
+def checkError {m : Type → Type} [Monad m] [MonadExceptOf Panic m] (e : error) : m Unit :=
+  if e.isNone then throw Panic.nilDereference else pure ()
 
 /-- `errors.New(text)`: a new error, which is not `nil`. -/
 def errorsNew (text : String) : error := some (.sentinel text)
