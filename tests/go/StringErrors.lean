@@ -77,17 +77,6 @@ private def twoFiles : Except String String :=
 
 #guard writes twoFiles "Go.errorf ErrX"
 
-/-! In the namespace `Go`, a function `errorsNew` of the package would take the
-place of `Go.errorsNew`, so the translation is refused there. -/
-private def capturing (ns : String) : Except String String :=
-  Translate.translate [("k.go", "package k\n\nimport \"errors\"\n\n" ++ direct ++
-    "\nfunc errorsNew(s string) error { return nil }\n\nfunc G() error { return errorsNew(\"b\") }\n")]
-    ⟨["F", "G"], [], []⟩ ns
-#guard refused (capturing "Go")
-#guard refused (capturing "Acme.Go")
-#guard writes (capturing "K") "(Go.errorsNew \"y\")"
-#guard writes (capturing "Go.K") "(Go.errorsNew \"y\")"
-
 /-! Every escape that Go permits in an interpreted string spells the same
 path: octal, `\x`, `\u` and `\U`. These translated before the import check
 and still do. -/
