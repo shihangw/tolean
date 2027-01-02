@@ -1,0 +1,106 @@
+# Merges the open pull requests that are linked to a pull request that merged.
+# A pull request is linked to another one when its description has a line that
+# names the other:
+#
+#   Linked: shihangw/tolean#123
+#
+# It then merges after that one. A line in a code block or a comment does not
+# count, and the line never merges the pull request that it names. So nobody can
+# merge a pull request by naming it in another repository.
+#
+# A repository calls this workflow to merge its own pull requests. The caller
+# gives it `contents: write` and `pull-requests: write`, and `actions: write`
+# when it names a workflow in `start`. Pin the call to a commit that you read.
+#
+# The branch of a linked pull request must be in the repository that it targets.
+# Without this rule, anyone could open one from a fork and have it merged. The
+# rules for the default branch apply to the merge. Where there are none, it
+# merges the current head without looking at checks or reviews.
+name: merge-linked
+
+on:
+  workflow_call:
+    inputs:
+      merged:
+        description: The pull request that merged, as owner/repository#number
+        type: string
+        required: true
+      start:
+        description: >-
+          A workflow to start on the default branch after a merge. A merge with the
+          token of a workflow starts none by itself.
+        type: string
+        default: ''
+      dry-run:
+        description: Only list what would merge
+        type: boolean
+        default: false
+
+jobs:
+  merge:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    # The second of two runs then sees what the first one merged.
+    concurrency:
+      group: merge-linked-${{ github.repository }}-${{ inputs.merged }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      MERGED: ${{ inputs.merged }}
+      START: ${{ inputs.start }}
+      DRY_RUN: ${{ inputs.dry-run }}
+    steps:
+      - name: Merge the linked pull requests
+        # This shell stops when a command in a pipe fails.
+        shell: bash
+        run: |
+          say() { echo "$1" | tee -a "$GITHUB_STEP_SUMMARY"; }
+          # The pull requests that the description on standard input links to.
+          links() {
+            tr -d '\r' | perl -0pe 's/<!--.*?(-->|\z)//gs; s/^ {0,3}(```+|~~~+).*?(^ {0,3}\1[`~]*[ \t]*$|\z)//gms' |
+              { grep -iE '^Linked: *[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+#[0-9]+ *$' || true; } |
+              sed -E 's/^[^:]*: *//; s/ *$//' | tr '[:upper:]' '[:lower:]'
+          }
+          lower() { tr '[:upper:]' '[:lower:]' <<<"$1"; }
+
+          if ! [[ $MERGED =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+#[0-9]+$ ]]; then
+            echo "::error::'$MERGED' is not owner/repository#number"
+            exit 1
+          fi
+          other=$(gh api "repos/${MERGED%#*}/pulls/${MERGED#*#}")
+          if ! jq -e '.merged and .base.ref == .base.repo.default_branch' <<<"$other" > /dev/null; then
+            echo "::error::$MERGED has not merged into its default branch"
+            exit 1
+          fi
+          gh api --paginate "repos/$GH_REPO/pulls?state=open&per_page=100" --jq '.[]
+            | select(.head.repo.full_name == .base.repo.full_name) | "\(.number)\t\(.body // "" | @base64)"' > open
+          while IFS=$'\t' read -r number body; do
+            base64 -d <<<"$body" | links > names
+            if grep -qxF "$(lower "$MERGED")" names; then echo "$number"; fi
+          done < open | sort -n > linked
+
+          failed=false
+          merged=false
+          while read -r number; do
+            pull=$(gh api "repos/$GH_REPO/pulls/$number")
+            if ! jq -e '.base.ref == .base.repo.default_branch and (.draft | not)' \
+              <<<"$pull" > /dev/null; then
+              echo "::error::#$number is a draft or does not target the default branch, so merge it by hand"
+              failed=true
+              continue
+            fi
+            if [ "$DRY_RUN" = true ]; then
+              say "#$number would merge."
+              continue
+            fi
+            if gh pr merge "$number" --squash --match-head-commit "$(jq -r .head.sha <<<"$pull")"; then
+              say "Merged #$number."
+              merged=true
+            else
+              echo "::error::#$number did not merge, so merge it by hand"
+              failed=true
+            fi
+          done < linked
+          if [ ! -s linked ]; then say "No open pull request here is linked to $MERGED."; fi
+          if [ "$merged" = true ] && [ -n "$START" ]; then gh workflow run "$START"; fi
+          if [ "$failed" = true ]; then exit 1; fi
