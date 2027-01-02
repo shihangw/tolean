@@ -233,7 +233,7 @@ theorem field_writer {q : Eval.Program} {fuel : Nat} (calls : CallsAgree p q S f
       else Eval.exec q fuel (Eval.pushAll (Eval.bindings ([r] ++ ts) vs) E)
         (backs s₁ V ts ++ [.assign sp "=" [.selector sl (.ident sx x) f] [.ident s₁ r]]))
     (by simp) (by simp [hh.1, Nat.add_comm]) ?_ (fun _ => fun _ => .refl _)
-    fun us m' vs ss E' hres hs h1 s' hst => ?_
+    fun us m' vs ss E' hres hs hread h1 s' hst => ?_
   · rw [Eval.exec, eval_defineAll q fuel E sp _ (lhsNames_append (lhsNames_idents s₁ [r]) (lhsNames_idents s₁ _)) h2]
     rcases Eval.assignValues q fuel E _ _ with _ | _ | vs
     · rfl
@@ -245,7 +245,7 @@ theorem field_writer {q : Eval.Program} {fuel : Nat} (calls : CallsAgree p q S f
     dsimp only
     split
     · exact ⟨0, trivial⟩
-    rw [exec_append, define_backs q fuel s₁ hs hh rfl h1]
+    rw [exec_append, define_backs q fuel s₁ hs hread hh rfl h1]
     dsimp only
     have hlen : ts.length = (ss.map (·.2)).length := by
       have := congrArg List.length hs
@@ -259,7 +259,7 @@ theorem field_writer {q : Eval.Program} {fuel : Nat} (calls : CallsAgree p q S f
       simp [Eval.pushAll]
     have s'' := s'.hideAll (bs := (r, v) :: ts.zip (ss.map (·.2))) (by rw [List.map_cons, hfst]; exact hshared)
     rw [List.map_cons, hfst] at s''
-    rw [exec_setField q fuel sp sl sx s₁ hrv, hb]
+    rw [exec_setField q fuel sp sl sx s₁ hrv hv.readable, hb]
     obtain ⟨us, m₂, hE, hsome, ha, s₂⟩ := hset s'' (hide_lookup hxr) hst hv hk
     refine ⟨0, ?_⟩
     have hE : (Eval.pushAll (ts.zip (ss.map (·.2))) (Eval.pushAll [(r, v)] E')).lookup x = some (.strct us) := hE
@@ -1181,16 +1181,17 @@ theorem code_agrees (hw : p.impl.width = 64) {q : Eval.Program} {f : Nat}
       simpa [Eval.countedBodySafe] using safe
     refine range_agrees calls hw (hks.over hs s₁) (by simp)
       (items := fun vs => (upTo 0 vs.length).map .int) (fun vs => by simp [upTo])
-      (Q := fun vs E => E.lookup s = some (.slice vs)) (fun h => eval_slice h (by
-        obtain ⟨_, _, v, _, _, _, hE, _⟩ := st.vars.find hs hks.elems.ne_nil
-        simp [hE])) [(x, k), (y, .int)]
+      (Q := fun vs E => E.lookup s = some (.slice vs) ∧ Readable (.slice vs)) (fun h => by
+        obtain ⟨_, _, v, _, _, _, hE, _, _, hv, _⟩ := st.vars.find hs hks.elems.ne_nil
+        have he := eval_slice h (by simp [hE])
+        exact ⟨he, Option.some.inj (hE.symm.trans he) ▸ hv.readable⟩) [(x, k), (y, .int)]
       (fun src _ _ hi _ _ _ st hE => by
         obtain ⟨rfl, hlt⟩ := index_item hi
-        exact start_both ⟨"int", rfl⟩ h1 h2 h3 h4 hyx hy src hlt st hE) ihb
+        exact start_both ⟨"int", rfl⟩ h1 h2 h3 h4 hyx hy src hlt st hE.1) ihb
       (fun hi E E' hE h => ?_) st
     obtain ⟨rfl, hlt⟩ := index_item hi
-    rw [bothBody_eq q f sb sp sy sx s₁ _ hy hE (List.getElem?_eq_getElem hlt)] at h
-    exact (keep_slice (pre := [(x, _), (y, _)]) (by simp) (by simp [hx, hy]) hsafe h).trans hE
+    rw [bothBody_eq q f sb sp sy sx s₁ _ hy hE.1 hE.2 (List.getElem?_eq_getElem hlt)] at h
+    exact ⟨(keep_slice (pre := [(x, _), (y, _)]) (by simp) (by simp [hx, hy]) hsafe h).trans hE.1, hE.2⟩
   | hold hx hs hb ih =>
     intro O b m E R s
     exact hold_agrees hx hs hb (fun r _ s => ih r s) s

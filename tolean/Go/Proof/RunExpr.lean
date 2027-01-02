@@ -1098,13 +1098,100 @@ theorem callFunc_eq (q : Eval.Program) (f : Nat) (E : Eval.Env) (g : String) (ar
       applyFunc q f g (ss ++ vs) := by
   cases f <;> rw [Eval.callFunc, Eval.inOrder_toProgram, h] <;> rfl
 
-theorem evalIdents_lookup (q : Eval.Program) {E ss : Eval.Env} (h : ∀ s ∈ ss, E.lookup s.1 = some s.2) :
+theorem lookup_mem {β : Type} : ∀ {E : List (String × β)} {r : String × β}, (E.map (·.1)).Nodup →
+    r ∈ E → E.lookup r.1 = some r.2
+  | (y, u) :: E, r, hd, hr => by
+    simp only [List.map_cons, List.nodup_cons] at hd
+    rcases List.mem_cons.mp hr with rfl | hr'
+    · simp
+    · have : r.1 ≠ y := fun e => hd.1 (e ▸ List.mem_map_of_mem hr')
+      simp [List.lookup_cons, beq_eq_false_iff_ne.mpr this, lookup_mem hd.2 hr']
+
+/-- An ordinary identifier may return a value only if every part is readable.
+A future map value will have no constructor here. That excludes a map even
+inside a struct, slice or tuple, because a copy would share the entries. -/
+inductive Readable : Eval.Val → Prop where
+  | int {i : Int} : Readable (.int i)
+  | bool {b : Bool} : Readable (.bool b)
+  | str {s : String} : Readable (.str s)
+  | strct {fs : List (String × Eval.Val)} : (∀ f ∈ fs, Readable f.2) → Readable (.strct fs)
+  | pair {v w : Eval.Val} : Readable v → Readable w → Readable (.pair v w)
+  | slice {vs : List Eval.Val} : (∀ v ∈ vs, Readable v) → Readable (.slice vs)
+  | err {e : error} : Readable (.err e)
+  | fault {p : Option Panic} : Readable (.fault p)
+
+theorem Readable.evalIdent {E : Eval.Env} {x : String} {v : Eval.Val}
+    (h : Readable v) (q : Eval.Program) (hx : E.lookup x = some v) :
+    Eval.evalIdent q E x = some (.ok v) := by
+  cases h <;> rw [Eval.evalIdent, hx]
+
+mutual
+
+theorem Has.readable {k : Kind} {v : Eval.Val} {w : Memory.Val} {t : Ty}
+    (h : Has p O m k v w t) : Readable v := by
+  match h with
+  | .int .. | .const .. | .byte .. => exact .int
+  | .bool .. => exact .bool
+  | .str .. => exact .str
+  | .err | .nil => exact .err
+  | .strct _ _ hf | .point _ _ _ hf _ => exact .strct hf.readable
+  | .slice _ _ _ _ hs _ | .owned _ _ _ _ hs _ | .held _ _ _ _ hs _ => exact .slice hs.readable
+
+theorem HasFields.readable {ks vs ws ts} (h : HasFields p O m ks vs ws ts) :
+    ∀ r ∈ vs, Readable r.2 := by
+  match h with
+  | .nil => simp
+  | .cons _ hv hs =>
+    intro r hr
+    rcases List.mem_cons.mp hr with rfl | hr
+    · exact hv.readable
+    · exact hs.readable r hr
+
+theorem HasElems.readable {k t vs ws} (h : HasElems p O m k t vs ws) :
+    ∀ v ∈ vs, Readable v := by
+  match h with
+  | .nil => simp
+  | .cons hv hs =>
+    intro v h
+    rcases List.mem_cons.mp h with rfl | h
+    · exact hv.readable
+    · exact hs.readable v h
+
+end
+
+theorem Results.readable {ks vs ws} (h : Results p O m ks vs ws) : ∀ v ∈ vs, Readable v := by
+  induction h with
+  | nil => simp
+  | cons hv _ ih =>
+    intro v h
+    rcases List.mem_cons.mp h with rfl | h
+    · exact hv.readable
+    · exact ih v h
+
+theorem Shared.readable {Γ E} (h : Shared p O m Γ E) : ∀ r ∈ E, Readable r.2 := by
+  intro r hr
+  have he := lookup_mem (E := E) (by rw [h.names]; exact h.nodup) hr
+  cases hk : Γ.lookup r.1 with
+  | none =>
+    rw [List.lookup_eq_none_iff] at hk
+    have hm : r.1 ∈ Γ.map (·.1) := h.names ▸ List.mem_map_of_mem hr
+    obtain ⟨d, hd, heq⟩ := List.mem_map.mp hm
+    exact False.elim (bne_iff_ne.mp (hk d hd) heq.symm)
+  | some k =>
+    obtain ⟨_, _, v, _, _, _, hv, _, _, hh, _⟩ := h.value hk
+    cases hv.symm.trans he
+    exact hh.readable
+
+theorem evalIdents_lookup (q : Eval.Program) {E ss : Eval.Env}
+    (hr : ∀ s ∈ ss, Readable s.2) (h : ∀ s ∈ ss, E.lookup s.1 = some s.2) :
     Eval.evalIdents q E (ss.map (·.1)) = some (.ok (ss.map (·.2))) := by
   induction ss with
   | nil => rfl
   | cons s ss ih =>
-    rw [List.map_cons, Eval.evalIdents, ih fun s h' => h s (List.mem_cons_of_mem _ h')]
-    simp [Eval.evalIdent, h s List.mem_cons_self]
+    rw [List.map_cons, Eval.evalIdents, ih
+      (fun s h' => hr s (List.mem_cons_of_mem _ h')) (fun s h' => h s (List.mem_cons_of_mem _ h'))]
+    rw [(hr s List.mem_cons_self).evalIdent q (h s List.mem_cons_self)]
+    rfl
 
 /-- The values of the variables `V` of the package, which code changes. -/
 theorem EnvAgrees.lookups {G : Start} {Γ : String → Option Kind} {m : Store}
@@ -1156,7 +1243,8 @@ theorem EnvAgrees.state {G : Start} (q : Eval.Program) {Γ : String → Option K
     ∃ ss, Eval.evalIdents q E (V.map (·.1)) = some (.ok (ss.map (·.2))) ∧
       ∀ {m'}, m <+: m' → Shared p O m' V ss := by
   obtain ⟨ss, h1, h2⟩ := env.lookups hd hc
-  exact ⟨ss, by rw [← (h2 (List.prefix_refl _)).names]; exact evalIdents_lookup q h1, h2⟩
+  have hs := h2 (List.prefix_refl m)
+  exact ⟨ss, by rw [← hs.names]; exact evalIdents_lookup q hs.readable h1, h2⟩
 
 /-- The values that a call of `g` passes before its arguments. -/
 theorem EnvAgrees.passed {q : Eval.Program} {S : Sigs} {Γ : String → Option Kind} {m : Store}
