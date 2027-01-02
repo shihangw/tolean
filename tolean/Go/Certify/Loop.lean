@@ -33,6 +33,11 @@ def decStr : Val → String
   | .str s => s
   | _ => ""
 
+/-- The Lean value of an `error` in the interpreter. -/
+def decErr : Val → tolean.Go.error
+  | .err e => e
+  | _ => none
+
 /-- The Lean value of a slice in the interpreter, with `d` for its elements. -/
 def decSlice {α : Type} (d : Val → α) : Val → List α
   | .slice vs => vs.map d
@@ -47,6 +52,7 @@ def decAt {α : Type} [Inhabited α] (d : Val → α) (ρ : Env) (n : String) : 
 @[simp] theorem decInt_int (n : Int) : decInt (.int n) = n := rfl
 @[simp] theorem decBool_bool (b : Bool) : decBool (.bool b) = b := rfl
 @[simp] theorem decStr_str (s : String) : decStr (.str s) = s := rfl
+@[simp] theorem decErr_err (e : tolean.Go.error) : decErr (.err e) = e := rfl
 @[simp] theorem decSlice_slice {α : Type} (d : Val → α) (vs : List Val) :
     decSlice d (.slice vs) = vs.map d := rfl
 

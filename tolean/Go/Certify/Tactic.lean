@@ -461,7 +461,7 @@ macro_rules
         resume_ite, resume_some_ite,
         branchState_normal, branchState_panic, branchState_ite, branchState_some_ite,
         callState_ret, callState_panic, callState_ite, callState_some_ite,
-        ← some_ite, ite_ok, ite_set, ite_int, ite_ret,
+        ← some_ite, ite_ok, ite_set, ite_int, ite_errVal, ite_ret,
         tolean.Go.IR.runIn, tolean.Go.IR.functions,
         tolean.Go.IR.Expr.eval, tolean.Go.IR.Expr.evalList, tolean.Go.IR.Expr.evalFields,
         go_construct, bindState_nil, bindState_cons, tolean.IR.IntOp.apply,
@@ -499,7 +499,7 @@ macro_rules
         tolean.Go.sliceLen, tolean.Go.sliceFault, tolean.Go.sliceSet, List.map_set,
         tolean.Go.sliceFrom, tolean.Go.sliceFromFault, ← List.map_drop,
         List.lookup, pure, Except.pure, bind, throw, throwThe,
-        MonadExceptOf.throw, reduceWrap64, ite_bind_option, ← some_ite, ite_ret, ite_int, ite_boolVal, ite_strVal, ite_pairVal, ite_bind_except,
+        MonadExceptOf.throw, reduceWrap64, ite_bind_option, ← some_ite, ite_ret, ite_int, ite_boolVal, ite_strVal, ite_errVal, ite_pairVal, ite_bind_except,
         except_bind_ok, except_bind_error,
         $defs,*]
     | (go_comp_link [$defs,*]; done)
@@ -575,7 +575,7 @@ macro_rules
         tolean.Go.sliceLen, tolean.Go.sliceFault, tolean.Go.sliceSet, List.map_set,
         tolean.Go.sliceFrom, tolean.Go.sliceFromFault, ← List.map_drop,
         List.lookup, pure, Except.pure, bind, throw, throwThe,
-        MonadExceptOf.throw, reduceWrap64, ite_bind_option, ← some_ite, ite_ret, ite_int, ite_boolVal, ite_strVal, ite_pairVal, ite_bind_except,
+        MonadExceptOf.throw, reduceWrap64, ite_bind_option, ← some_ite, ite_ret, ite_int, ite_boolVal, ite_strVal, ite_errVal, ite_pairVal, ite_bind_except,
         except_bind_ok, except_bind_error,
         $defs,*])
 
