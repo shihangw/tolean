@@ -3344,15 +3344,37 @@ end
 
 /-! ## Declarations -/
 
+/-- Whether a field of type `t` lets its structure derive `DecidableEq`: a
+basic type, or a struct whose fields do, at most `depth` structs deep. The
+state holds the structs that were looked at, so each is looked at once. -/
+def comparableField : Nat → Ty → StateT (List (String × Bool)) TM Bool
+  | depth, t => do
+    match ← underlying t, depth with
+    | .int, _ | .bool, _ | .string, _ | .byte, _ => return true
+    | .named n, depth + 1 =>
+      if let some known := (← get).lookup n then return known
+      let some { type := .structType _ fields, file, .. } ← lookupType n | return false
+      -- The names of the fields are read in the file of the struct.
+      let here := (← getThe TState).file
+      modifyThe TState fun s => { s with file := file }
+      let all ← (structFieldNames fields).allM fun (_, ty) => do
+        if ty matches .mapType .. then return false
+        comparableField depth (← resolveType ty)
+      modifyThe TState fun s => { s with file := here }
+      modify ((n, all) :: ·)
+      return all
+    | _, _ => return false
+
 def transType (td : TypeDef) : TM String := do
   modify fun s => { s with file := td.file }
   match td.type with
   | .structType _ fields =>
     let mut lines := [s!"structure {leanName td.name} where"]
-    -- A structure of `Int`, `Bool` and `String` fields, directly or through
-    -- named types over them, also derives
+    -- A structure of `Int`, `Bool` and `String` fields, directly, through
+    -- named types over them or through such structs, also derives
     -- `DecidableEq`, so that the output can compare two of them with `=`.
     let mut basic := true
+    let mut known : List (String × Bool) := []
     let mut names := []
     for (fname, ty) in structFieldNames fields do
       if tolean.IR.structureNames.contains fname then
@@ -3369,9 +3391,9 @@ def transType (td : TypeDef) : TM String := do
       modify fun s => { s with hidden := names }
       -- A named type over a basic type, such as `type N int`, is an
       -- `abbrev` of it, so it counts as its underlying type.
-      match ← underlying t with
-      | .int | .bool | .string | .byte => pure ()
-      | _ => basic := false
+      let (comparable, known') ← (comparableField Eval.structDepth t).run known
+      known := known'
+      unless comparable do basic := false
       -- A method is in the namespace of its struct, where the field would
       -- capture the name (`captures`).
       let pkg := (← get).pkg
@@ -3574,10 +3596,23 @@ def funcOrderOf (pkg : Pkg) (cfg : Config) : List String :=
     let initial := needs.flatMap fun (v, ns) => if refs.contains v || refs.contains (":" ++ v) then ns else []
     deps ++ methods ++ initial
 
+/-- `d` with `_` for the type of each field that has one of the types
+`erased`. No type has the name `_`, so a struct with such a field is outside
+the proved path. -/
+def hideFieldTypes (erased : List String) : Decl → Decl
+  | .gen (.mk span keyword specs) => .gen <| .mk span keyword <| specs.map fun
+    | .type s name (.structType t fields) alias =>
+      .type s name (.structType t <| fields.map fun
+        | .mk f names (.ident i type) tag =>
+          .mk f names (.ident i (if erased.contains type then "_" else type)) tag
+        | field => field) alias
+    | spec => spec
+  | d => d
+
 /-- The order in which `Pure` translates the functions that it may accept:
 those without effects, each after the functions it calls. A certificate
 runs `Pure.translateFuncs` in this order, as `translatePkg` does. -/
-def pureOrder (pkg : Pkg) (cfg : Config) : List String :=
+def pureOrder (pkg : Pkg) (cfg : Config) (decls : List Decl) : List String :=
   let effectful := findEffectful pkg (closure pkg cfg.roots)
   -- A pointer constructor lowered to its owner's value would refer to an
   -- omitted structure. Keep value results on the proved path: in particular,
@@ -3585,7 +3620,16 @@ def pureOrder (pkg : Pkg) (cfg : Config) : List String :=
   let erased := pkg.funcs.filterMap fun f => match f.results with
     | [.star _ (.ident _ t)] => if cfg.eraseTypes.contains t then some f.name else none
     | _ => none
-  (funcOrderOf pkg cfg).filter (fun n => !effectful.contains n && !erased.contains n)
+  let order := (funcOrderOf pkg cfg).filter (fun n => !effectful.contains n && !erased.contains n)
+  -- `--erase-type` writes a field of an erased struct as `Unit`, and the
+  -- proved path reads only `decls`. So it leaves out each function that it
+  -- accepts only because it reads the type of such a field.
+  let structs := cfg.eraseTypes.filter fun name =>
+    pkg.types.any fun t => t.name == name && t.type matches .structType ..
+  if structs.isEmpty then order else
+    let all := (Pure.translateFuncs decls order).map (·.2.name)
+    let kept := (Pure.translateFuncs (decls.map (hideFieldTypes structs)) order).map (·.2.name)
+    order.filter fun n => !all.contains n || kept.contains n
 
 /-- Whether an expression gives a value that no other name can change. The
 binary operators and the unary operators other than `&` and `<-` give numbers,
@@ -4129,7 +4173,7 @@ def translatePkg (pkg : Pkg) (cfg : Config) (ns : String) (sources : List String
     if !(pkg.funcs.any (·.name == r)) then throw s!"no function '{r}' in the package"
   let values := pkg.values.filter fun v => reached.contains v.name
   let funcs := pkg.funcs.filter fun f => reached.contains f.name
-  let pure := Pure.translateFuncs decls (pureOrder pkg cfg)
+  let pure := Pure.translateFuncs decls (pureOrder pkg cfg decls)
   -- A proved function that returns an erased struct by value still has
   -- that structure in its signature. Its declaration must accompany it.
   let kept := funcs.filterMap fun f => match f.results with

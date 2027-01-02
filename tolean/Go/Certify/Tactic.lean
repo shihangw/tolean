@@ -437,6 +437,8 @@ macro_rules
         go_construct, bindState_nil, bindState_cons, tolean.IR.IntOp.apply,
         tolean.IR.Order.apply, tolean.IR.Division.apply, tolean.Go.Eval.eqVal,
         tolean.Go.Eval.eqFields_nil, tolean.Go.Eval.eqFields_cons, tolean.Go.Eval.eqBasic,
+        tolean.Go.Eval.eqField_int, tolean.Go.Eval.eqField_bool, tolean.Go.Eval.eqField_str,
+        tolean.Go.Eval.eqField_strct,
         tolean.Go.Eval.Env.set, tolean.Go.Eval.fieldOf, tolean.Go.Eval.tupleVal,
         tolean.Go.Eval.untuple, tolean.Go.Eval.bindings, tolean.Go.Eval.pushAll,
         tolean.Go.after, encExcept_ite, encExcept_ok, encExcept_error, some_ite, imp_le_iff,
@@ -467,6 +469,8 @@ macro_rules
         go_construct, bindState_nil, bindState_cons, tolean.IR.IntOp.apply,
         tolean.IR.Order.apply, tolean.IR.Division.apply, tolean.Go.Eval.eqVal,
         tolean.Go.Eval.eqFields_nil, tolean.Go.Eval.eqFields_cons, tolean.Go.Eval.eqBasic,
+        tolean.Go.Eval.eqField_int, tolean.Go.Eval.eqField_bool, tolean.Go.Eval.eqField_str,
+        tolean.Go.Eval.eqField_strct,
         tolean.Go.Eval.fieldOf, tolean.Go.Eval.tupleVal,
         tolean.Go.Eval.untuple, tolean.Go.Eval.bindings, tolean.Go.Eval.pushAll,
         tolean.Go.after, encExcept_ite, encExcept_ok, encExcept_error, imp_le_iff,
@@ -491,6 +495,8 @@ macro_rules
         go_construct, bindState_nil, bindState_cons, tolean.IR.IntOp.apply,
         tolean.IR.Order.apply, tolean.IR.Division.apply, tolean.Go.Eval.eqVal,
         tolean.Go.Eval.eqFields_nil, tolean.Go.Eval.eqFields_cons, tolean.Go.Eval.eqBasic,
+        tolean.Go.Eval.eqField_int, tolean.Go.Eval.eqField_bool, tolean.Go.Eval.eqField_str,
+        tolean.Go.Eval.eqField_strct,
         tolean.Go.Eval.fieldOf, tolean.Go.Eval.tupleVal,
         tolean.Go.Eval.untuple, tolean.Go.Eval.bindings, tolean.Go.Eval.pushAll,
         tolean.Go.after, encExcept_ite, encExcept_ok, encExcept_error, imp_le_iff,
@@ -509,6 +515,8 @@ macro_rules
         go_construct, bindState_nil, bindState_cons, tolean.IR.IntOp.apply,
         tolean.IR.Order.apply, tolean.IR.Division.apply, tolean.Go.Eval.eqVal,
         tolean.Go.Eval.eqFields_nil, tolean.Go.Eval.eqFields_cons, tolean.Go.Eval.eqBasic,
+        tolean.Go.Eval.eqField_int, tolean.Go.Eval.eqField_bool, tolean.Go.Eval.eqField_str,
+        tolean.Go.Eval.eqField_strct,
         tolean.Go.Eval.Env.set, tolean.Go.Eval.fieldOf, tolean.Go.Eval.tupleVal,
         tolean.Go.Eval.untuple, tolean.Go.Eval.bindings, tolean.Go.Eval.pushAll,
         tolean.Go.after, encExcept_ite, encExcept_ok, encExcept_error, some_ite, imp_le_iff,
@@ -550,7 +558,8 @@ macro_rules
         | rfl
         | (repeat' go_gen; intros; simp_all; done)
         | (simp_all [tolean.Go.Eval.eqFields_nil, tolean.Go.Eval.eqFields_cons,
-            tolean.Go.Eval.eqBasic]; done)
+            tolean.Go.Eval.eqBasic, tolean.Go.Eval.eqField_int, tolean.Go.Eval.eqField_bool,
+            tolean.Go.Eval.eqField_str, tolean.Go.Eval.eqField_strct]; done)
         | ((repeat' (go_opt <;> try go_simp_deep [$defs,*])); done)
         -- A read after a write of a list literal: the same index reads the
         -- value written, another one the item of the literal.
@@ -567,6 +576,8 @@ macro_rules
         go_construct, bindState_nil, bindState_cons, tolean.IR.IntOp.apply,
         tolean.IR.Order.apply, tolean.IR.Division.apply, tolean.Go.Eval.eqVal,
         tolean.Go.Eval.eqFields_nil, tolean.Go.Eval.eqFields_cons, tolean.Go.Eval.eqBasic,
+        tolean.Go.Eval.eqField_int, tolean.Go.Eval.eqField_bool, tolean.Go.Eval.eqField_str,
+        tolean.Go.Eval.eqField_strct,
         tolean.Go.Eval.fieldOf, tolean.Go.Eval.tupleVal,
         tolean.Go.Eval.untuple, tolean.Go.Eval.bindings, tolean.Go.Eval.pushAll,
         tolean.Go.after, encExcept_ite, encExcept_ok, encExcept_error, imp_le_iff,
@@ -593,6 +604,72 @@ macro "go_deep_loop_link" "[" defs:Lean.Parser.Tactic.simpLemma,* "]" : tactic =
     tolean.Go.IR.Body.exec.eq_6, tolean.Go.IR.Body.exec.eq_7, tolean.Go.IR.Body.exec.eq_8,
     tolean.Go.IR.Body.exec.eq_9, tolean.Go.IR.Body.exec.eq_10, tolean.Go.IR.Body.exec.eq_12,
     $defs,*])
+
+/-- `first | t | f` that also runs `f` when `t` exceeds the recursion limit,
+which `first` does not catch. -/
+elab "go_either " t:tactic " else " f:tactic : tactic => do
+  let state ← Lean.Elab.Tactic.saveState
+  Lean.tryCatchRuntimeEx (Lean.Elab.Tactic.evalTactic t) fun _ => do
+    state.restore
+    Lean.Elab.Tactic.evalTactic f
+
+/-- The link theorem of a function that uses a struct that holds a struct. It
+proves one statement at a time before the other tactics run, because those
+share one heartbeat limit with it, and their cost grows with the number of
+paths. -/
+syntax "go_nested_link" "[" Lean.Parser.Tactic.simpLemma,* "]" : tactic
+
+macro_rules
+  | `(tactic| go_nested_link [$defs,*]) => `(tactic| go_either
+    (go_join_short [tolean.Go.IR.runIn, tolean.Go.IR.functions,
+        tolean.Go.IR.Expr.eval, tolean.Go.IR.Expr.evalList, tolean.Go.IR.Expr.evalFields,
+        go_construct, bindState_nil, bindState_cons, tolean.IR.IntOp.apply,
+        tolean.IR.Order.apply, tolean.IR.Division.apply, tolean.Go.Eval.eqVal,
+        tolean.Go.Eval.eqFields_nil, tolean.Go.Eval.eqFields_cons, tolean.Go.Eval.eqBasic,
+        tolean.Go.Eval.eqField_int, tolean.Go.Eval.eqField_bool, tolean.Go.Eval.eqField_str,
+        tolean.Go.Eval.eqField_strct,
+        tolean.Go.Eval.fieldOf, tolean.Go.Eval.tupleVal,
+        tolean.Go.Eval.untuple, tolean.Go.Eval.bindings, tolean.Go.Eval.pushAll,
+        tolean.Go.after, encExcept_ite, encExcept_ok, encExcept_error, imp_le_iff,
+        linkSliceAt, List.getD_eq_getElem?_getD, List.getElem?_map,
+        Option.getD_map, getD_map_slice_map,
+        tolean.Go.sliceLen, tolean.Go.sliceFault, tolean.Go.sliceSet, List.map_set,
+        tolean.Go.sliceFrom, tolean.Go.sliceFromFault, ← List.map_drop,
+        List.lookup, pure, Except.pure, bind, throw, throwThe,
+        MonadExceptOf.throw, reduceWrap64, ite_bind_option, ← some_ite, ite_ret, ite_int, ite_boolVal, ite_strVal, ite_errVal, ite_pairVal, ite_bind_except,
+        except_bind_ok, except_bind_error,
+        tolean.Go.IR.Body.exec, $defs,*])
+    else go_deep_link [$defs,*])
+
+/-- `go_nested_link` for a function with loops. Like `go_deep_loop_link`, it
+leaves the equation of the loop out. -/
+syntax "go_nested_loop_link" "[" Lean.Parser.Tactic.simpLemma,* "]" : tactic
+
+macro_rules
+  | `(tactic| go_nested_loop_link [$defs,*]) => `(tactic| go_either
+    (go_join_short [tolean.Go.IR.runIn, tolean.Go.IR.functions,
+        tolean.Go.IR.Expr.eval, tolean.Go.IR.Expr.evalList, tolean.Go.IR.Expr.evalFields,
+        go_construct, bindState_nil, bindState_cons, tolean.IR.IntOp.apply,
+        tolean.IR.Order.apply, tolean.IR.Division.apply, tolean.Go.Eval.eqVal,
+        tolean.Go.Eval.eqFields_nil, tolean.Go.Eval.eqFields_cons, tolean.Go.Eval.eqBasic,
+        tolean.Go.Eval.eqField_int, tolean.Go.Eval.eqField_bool, tolean.Go.Eval.eqField_str,
+        tolean.Go.Eval.eqField_strct,
+        tolean.Go.Eval.fieldOf, tolean.Go.Eval.tupleVal,
+        tolean.Go.Eval.untuple, tolean.Go.Eval.bindings, tolean.Go.Eval.pushAll,
+        tolean.Go.after, encExcept_ite, encExcept_ok, encExcept_error, imp_le_iff,
+        linkSliceAt, List.getD_eq_getElem?_getD, List.getElem?_map,
+        Option.getD_map, getD_map_slice_map,
+        tolean.Go.sliceLen, tolean.Go.sliceFault, tolean.Go.sliceSet, List.map_set,
+        tolean.Go.sliceFrom, tolean.Go.sliceFromFault, ← List.map_drop,
+        List.lookup, pure, Except.pure, bind, throw, throwThe,
+        MonadExceptOf.throw, reduceWrap64, ite_bind_option, ← some_ite, ite_ret, ite_int, ite_boolVal, ite_strVal, ite_errVal, ite_pairVal, ite_bind_except,
+        except_bind_ok, except_bind_error,
+        tolean.Go.IR.Body.exec.eq_1, tolean.Go.IR.Body.exec.eq_2, tolean.Go.IR.Body.exec.eq_3,
+        tolean.Go.IR.Body.exec.eq_4, tolean.Go.IR.Body.exec.eq_5, tolean.Go.IR.Body.exec.eq_6,
+        tolean.Go.IR.Body.exec.eq_7, tolean.Go.IR.Body.exec.eq_8, tolean.Go.IR.Body.exec.eq_9,
+        tolean.Go.IR.Body.exec.eq_10, tolean.Go.IR.Body.exec.eq_12,
+        $defs,*])
+    else go_deep_loop_link [$defs,*])
 
 macro "go_simp" "[" defs:Lean.Parser.Tactic.simpLemma,* "]" : tactic =>
   `(tactic| go_simp_deep [$defs,*])

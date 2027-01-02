@@ -402,9 +402,18 @@ def afterLet (s : State) (e : Expr) (depth : Nat := maxDepth) : MetaM Expr := do
   | _ => pure ()
   return e
 
+/-- The constant among `rules` with the type `source → target`: the encoder or
+the decoder that a certificate defines for a struct. No printed function takes
+or returns a `Val`, so the type tells them apart. -/
+def structCoder (rules : Array Name) (source target : Expr) : MetaM (Option Expr) := do
+  let found ← rules.findM? fun n => do
+    let .forallE _ d r _ := (← getConstInfo n).type | return false
+    return d == source && r == target
+  return found.map (mkConst ·)
+
 /-- The interpreter's form of a value of the printed type `α`, or a failure
 for a type that the join does not cover. -/
-def encoder (α : Expr) (depth : Nat := maxDepth) : MetaM Expr := do
+def encoder (rules : Array Name) (α : Expr) (depth : Nat := maxDepth) : MetaM Expr := do
   let depth + 1 := depth | throwError "go_join: too deep"
   let α ← whnfR α
   match α with
@@ -413,31 +422,35 @@ def encoder (α : Expr) (depth : Nat := maxDepth) : MetaM Expr := do
   | .const ``String _ => return mkConst ``Val.str
   | .app (.const ``Option _) (.const ``tolean.Go.GoError _) => return mkConst ``Val.err
   | .app (.const ``List _) β =>
-    let f ← encoder β depth
+    let f ← encoder rules β depth
     return .lam `xs α (mkApp (mkConst ``Val.slice)
       (mkApp4 (mkConst ``List.map [0, 0]) β (mkConst ``Val) f (.bvar 0))) .default
-  | _ => throwError "go_join: no encoder for {α}"
+  | _ =>
+    let some f ← structCoder rules α (mkConst ``Val) | throwError "go_join: no encoder for {α}"
+    return f
 
-def decoder (α : Expr) (depth : Nat := maxDepth) : MetaM Expr := do
+def decoder (rules : Array Name) (α : Expr) (depth : Nat := maxDepth) : MetaM Expr := do
   let depth + 1 := depth | throwError "go_join: too deep"
   match ← whnfR α with
   | .const ``Int _ => return mkConst ``decInt
   | .const ``Bool _ => return mkConst ``decBool
   | .const ``String _ => return mkConst ``decStr
   | .app (.const ``Option _) (.const ``tolean.Go.GoError _) => return mkConst ``decErr
-  | .app (.const ``List _) β => return mkApp2 (mkConst ``decSlice) β (← decoder β depth)
-  | _ => throwError "go_join: no decoder for {α}"
+  | .app (.const ``List _) β => return mkApp2 (mkConst ``decSlice) β (← decoder rules β depth)
+  | α =>
+    let some f ← structCoder rules (mkConst ``Val) α | throwError "go_join: no decoder for {α}"
+    return f
 
 /-- The encoder of the `n` locals that a value of the type `τ` holds. -/
-def stateEncoder (n : Nat) (τ : Expr) : MetaM Expr :=
+def stateEncoder (rules : Array Name) (n : Nat) (τ : Expr) : MetaM Expr :=
   withLocalDeclD `t τ fun t => do
     let rec go : Nat → Expr → Expr → MetaM (List Expr)
       | 0, _, _ => return []
-      | 1, τ, t => return [(mkApp (← encoder τ) t).headBeta]
+      | 1, τ, t => return [(mkApp (← encoder rules τ) t).headBeta]
       | n + 1, τ, t => do
         let τ ← whnfR τ
         unless τ.isAppOfArity ``Prod 2 do throwError "go_join: not a state"
-        return (mkApp (← encoder τ.appFn!.appArg!) (← mkAppM ``Prod.fst #[t])).headBeta ::
+        return (mkApp (← encoder rules τ.appFn!.appArg!) (← mkAppM ``Prod.fst #[t])).headBeta ::
           (← go n τ.appArg! (← mkAppM ``Prod.snd #[t]))
     mkLambdaFVars #[t] (← mkListLit (mkConst ``Val) (← go n τ t))
 
@@ -474,6 +487,19 @@ def reduceSome (s : State) (e : Expr) : MetaM (Expr × Expr) := do
   unless v.isAppOfArity ``Option.some 2 do throwError "go_join: no value for {e}: {v}"
   return (v.appArg!, ← r.getProof)
 
+/-- A proof of an equation whose sides are the same by definition, or of a
+conjunction of them. The state of a branch is an equation for each part of a
+struct that holds a zero value. -/
+def byDefinition (e : Expr) (depth : Nat := maxDepth) : MetaM (Option Expr) := do
+  let depth + 1 := depth | return none
+  if e.isAppOfArity ``And 2 then
+    let some a ← byDefinition (e.getArg! 0) depth | return none
+    let some b ← byDefinition (e.getArg! 1) depth | return none
+    return some (← mkAppM ``And.intro #[a, b])
+  let some (_, a, b) := e.eq? | return none
+  if ← isDefEq a b then return some (← mkEqRefl a)
+  return none
+
 /-- Prove `e`, by simplification. -/
 def prove (s : State) (g : MVarId) : MetaM Unit := g.withContext do
   let r ← reduce s (← instantiateMVars (← g.getType))
@@ -484,9 +510,19 @@ def prove (s : State) (g : MVarId) : MetaM Unit := g.withContext do
       return ← g.assign (← mkEqMPR (← r.getProof) (mkFVar h))
   -- The printed zero of a struct and its `Inhabited` zero can differ in
   -- syntax only (#625).
-  if let some (_, a, b) := r.expr.eq? then
-    if ← isDefEq a b then return ← g.assign (← mkEqMPR (← r.getProof) (← mkEqRefl a))
-  throwError "go_join: not proved: {r.expr}"
+  if let some h ← byDefinition r.expr then
+    return ← g.assign (← mkEqMPR (← r.getProof) h)
+  -- A condition `p ∨ q` that fails gives `x = y ∧ x ≤ 2`. The simplifier
+  -- then writes `y` for `x`, so it no longer sees that `y ≤ 2`. `omega` does.
+  let saved ← saveState
+  try
+    let k := (← mkFreshExprSyntheticOpaqueMVar r.expr).mvarId!
+    let some no ← k.falseOrByContra | throwError "go_join: no goal"
+    no.withContext do Omega.omega (← getLocalHyps).toList no
+    g.assign (← mkEqMPR (← r.getProof) (.mvar k))
+  catch _ =>
+    saved.restore
+    throwError "go_join: not proved: {r.expr}"
 
 /-- After `∀ m, ρ'.lookup m = f m`, name what `ρ'` holds. -/
 def learn (s : State) (g : MVarId) (h : FVarId) (names : List String) :
@@ -626,8 +662,8 @@ def foldEq (s : State) (fold native : Expr) : MetaM Expr := do
     | _ => none
   let some (lemmaName, xs, init, f) := found | throwError "go_join: no loop in {native}"
   let α := (← whnfR (← inferType xs)).appArg!
-  let enc ← encoder α
-  let dec' ← decoder α
+  let enc ← encoder s.natives α
+  let dec' ← decoder s.natives α
   let hdec ← newGoal (← withLocalDeclD `a α fun a => do
     mkForallFVars #[a] (← mkEq (mkApp dec' (mkApp enc a).headBeta).headBeta a))
   prove s hdec
@@ -698,7 +734,7 @@ def step (depth : Nat) (s : State) (g : MVarId) : MetaM Unit := g.withContext do
     let .bind x k ← view s true none x | throwError "go_join: no join in {x}"
     let ns ← stringList (arg 3)
     let τ := (← whnfR (← inferType x)).appArg!
-    let enc ← stateEncoder ns.length τ
+    let enc ← stateEncoder s.natives ns.length τ
     let gb ← newGoal (← mkAppM ``FoldRanM #[arg 3, enc, exec ρ (arg 2), x])
     let pf ← mkAppOptM ``join_letState #[none, some R, none, none, none, none, some enc, none, none,
       some (arg 1), some x, some k, some (← panicRule), some (mkMVar gb)]
@@ -710,7 +746,7 @@ def step (depth : Nat) (s : State) (g : MVarId) : MetaM Unit := g.withContext do
   | some ``tolean.IR.Body.bind =>
     let .bind x k ← view s true none x | throwError "go_join: no call in {x}"
     let α := (← whnfR (← inferType x)).appArg!
-    let enc ← encoder α
+    let enc ← encoder s.natives α
     let fuel' ← match ← getNatValue? fuel with
       | some n => pure (mkNatLit (n - 1))
       | none => do
@@ -786,7 +822,7 @@ def step (depth : Nat) (s : State) (g : MVarId) : MetaM Unit := g.withContext do
         | throwError "go_join: another kind of loop"
       let h ← foldEq s fold native
       let motive := .lam `t (← inferType fold) (← kabstract run fold) .default
-      let enc ← stateEncoder ns.length (← inferType native)
+      let enc ← stateEncoder s.natives ns.length (← inferType native)
       let env := mkApp3 (mkConst ``setNames) ρ (args[2]!) (mkApp enc native)
       let new := mkApp4 (mkConst ``IR.Body.exec) fs fuel env (arg 2)
       let h ← mkEqTrans hrun (← mkCongrArg motive h)
@@ -900,7 +936,7 @@ def runLink (s : State) (g : MVarId) (target : Expr) : MetaM Unit := do
 /-- State a goal for a loop body that cannot panic,
 `∃ inner, out = some (.normal inner) ∧ … = some (enc x)`, as `FoldRanM`, and one
 with a `break` as `ForInRanM`. -/
-def foldRan (g : MVarId) : MetaM MVarId := do
+def foldRan (rules : Array Name) (g : MVarId) : MetaM MVarId := do
   let target := (← instantiateMVars (← g.getType)).consumeMData
   if target.isAppOfArity ``ForInRan 5 then
     let #[σ, names, enc, out, x] := target.getAppArgs | return g
@@ -923,12 +959,12 @@ def foldRan (g : MVarId) : MetaM MVarId := do
       | .proj _ 0 x => x
       | _ => x.appArg!
   let τ ← inferType x
-  let enc ← stateEncoder ns.length τ
+  let enc ← stateEncoder rules ns.length τ
   g.change (← mkAppM ``FoldRanM #[names, enc, out, mkOk τ x])
 
 /-- Prove a loop body of a certificate, one statement at a time, or fail. -/
 def run (s : State) (g : MVarId) : MetaM Unit := g.withContext do
-  let g ← foldRan g
+  let g ← foldRan s.natives g
   let target := (← instantiateMVars (← g.getType)).consumeMData
   if target.isEq then return ← runLink s g target
   unless [``FoldRanM, ``ForInRanM].any target.isAppOf do throwError "go_join: not a loop body"

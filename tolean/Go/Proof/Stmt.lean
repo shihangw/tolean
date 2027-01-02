@@ -1464,24 +1464,22 @@ theorem elemZero_sound {ctx : Ctx} (hp : ctx.program = p.toProgram) {te : Expr} 
       split at ht
       · simp only [Option.some.injEq, Ty.strct.injEq] at ht
         subst ht
-        simp only [elemZero] at hw
         cases hst : structTys ctx n with
-        | none => simp [hst, IR.Expr.eval] at hw
+        | none =>
+          have hst' : structTysAt ctx (63 + 1) n = none := hst
+          have : elemZero ctx (.strct n) = .none := by
+            show zeroAt ctx (63 + 1) (.strct n) = _
+            simp only [zeroAt, hst']
+          simp [this, IR.Expr.eval] at hw
         | some tys =>
-          obtain ⟨fields, hfl, -, hft⟩ := structTys_some hst
-          simp only [hst, IR.Expr.eval, Option.bind_eq_bind] at hw
-          cases hws : IR.Expr.evalFields fs fuel ρ (tys.map fun (f, t) => (f, zeroCode t)) with
-          | none => simp [hws] at hw
-          | some ws =>
-            simp [hws] at hw
-            subst hw
-            obtain ⟨-, hm⟩ := zero_fields hft hws
-            obtain ⟨q, late⟩ := p
-            subst hp
-            simp only [Eval.zeroOf, hfl]
-            rw [show List.mapM (fun x : String × Expr => (fun x_1 => (x.fst, x_1)) <$>
-                Eval.basicZeroOf ctx.program x.snd) fields = some ws from hm]
-            rfl
+          obtain ⟨fields, hfl, -, -⟩ := structTys_some (depth := 63) hst
+          obtain ⟨ws, rfl, hm⟩ := zero_struct hst hfl hw
+          obtain ⟨q, late⟩ := p
+          subst hp
+          simp only [Eval.zeroOf, hfl]
+          rw [show List.mapM (fun x : String × Expr => (fun x_1 => (x.fst, x_1)) <$>
+              Eval.fieldZero ctx.program Eval.structDepth x.snd) fields = some ws from hm]
+          rfl
       · exact absurd ht (by
           intro h'
           split at h'
@@ -2644,6 +2642,9 @@ theorem stmts_sound_aux {ctx : Ctx} (hp : ctx.program = p.toProgram) (hc : Calls
               simp only [ht] at h
               match values, h with
               | [], h =>
+                simp only at h
+                split at h
+                · simp [reject, throw, throwThe, MonadExceptOf.throw, bind, Except.bind] at h
                 tm_simp at h
                 obtain ⟨env', hdecl, rb, hrb, rfl⟩ := h
                 obtain ⟨hfresh, rfl⟩ := declare_ok hdecl

@@ -239,19 +239,29 @@ def eqBasic : Val → Val → Option Bool
   | .str a, .str b => some (decide (a = b))
   | _, _ => none
 
+mutual
+
+/-- `==` on two values of one field (Go specification, "Comparison
+operators"): a struct compares field by field, and the other fields of the
+subset have basic types. -/
+def eqField : Val → Val → Option Bool
+  | .strct fs, .strct gs => eqFields fs gs
+  | a, b => eqBasic a b
+
 /-- Two structs with the same field names are equal when each pair of
 fields is (Go specification, "Comparison operators": "Struct types are
 comparable if all their field types are comparable. Two struct values are
-equal if their corresponding non-blank field values are equal."). The subset's
-fields have basic types. -/
+equal if their corresponding non-blank field values are equal."). -/
 def eqFields : List (String × Val) → List (String × Val) → Option Bool
   | [], [] => some true
   | (f, a) :: fs, (g, b) :: gs => do
     unless f == g do none
-    let x ← eqBasic a b
+    let x ← eqField a b
     let y ← eqFields fs gs
     return x && y
   | _, _ => none
+
+end
 
 def eqVal : Val → Val → Option Bool
   | .int a, .int b => some (decide (a = b))
@@ -263,10 +273,20 @@ def eqVal : Val → Val → Option Bool
   | .err a, .err b => if a.isNone || b.isNone then some (a.isNone && b.isNone) else none
   | _, _ => none
 
-theorem eqFields_nil : eqFields [] [] = some true := rfl
+theorem eqField_int (a b : Int) : eqField (.int a) (.int b) = some (decide (a = b)) := by
+  simp [eqField, eqBasic]
+theorem eqField_bool (a b : Bool) : eqField (.bool a) (.bool b) = some (decide (a = b)) := by
+  simp [eqField, eqBasic]
+theorem eqField_str (a b : String) : eqField (.str a) (.str b) = some (decide (a = b)) := by
+  simp [eqField, eqBasic]
+theorem eqField_strct (fs gs : List (String × Val)) :
+    eqField (.strct fs) (.strct gs) = eqFields fs gs := by
+  simp only [eqField]
+
+theorem eqFields_nil : eqFields [] [] = some true := by simp only [eqFields]
 theorem eqFields_cons (f g : String) (a b : Val) (fs gs : List (String × Val)) :
     eqFields ((f, a) :: fs) ((g, b) :: gs) =
-      if f = g then (do let x ← eqBasic a b; let y ← eqFields fs gs; return x && y) else none := by
+      if f = g then (do let x ← eqField a b; let y ← eqFields fs gs; return x && y) else none := by
   simp only [eqFields]
   by_cases h : f = g <;> simp [h]
 
@@ -1826,14 +1846,40 @@ def basicZeroOf (p : Program) : Expr → Option Val
       | _ => none
   | _ => none
 
+/-- How deeply the struct types of a value of the subset may nest. Go refuses
+a struct type that holds itself (Go specification, "Struct types"), so a
+valid type has some finite depth. The interpreter has no zero value beyond
+this one. -/
+def structDepth : Nat := 64
+
+/-- The zero value of the type of a struct field: a predeclared type, or a
+struct type that nests at most `depth` struct types (Go specification, "The
+zero value": each field of a struct is set to its zero value). -/
+def fieldZero (p : Program) : Nat → Expr → Option Val
+  | 0, te => basicZeroOf p te
+  | depth + 1, te =>
+    match basicZeroOf p te with
+    | some v => some v
+    | none =>
+    match te with
+    | .ident _ name =>
+      match p.structs.lookup name with
+      | some fields => (.strct ·) <$> fields.mapM fun (f, t) => (f, ·) <$> fieldZero p depth t
+      | none => none
+    | _ => none
+
+theorem fieldZero_basic {p : Program} {te : Expr} {v : Val} (h : basicZeroOf p te = some v) :
+    ∀ depth, fieldZero p depth te = some v
+  | 0 => by simpa [fieldZero] using h
+  | depth + 1 => by simp [fieldZero, h]
+
 /-- The zero value of a type (Go specification, "The zero value"). A struct's
-is the zero value of each field, and the subset's fields have predeclared
-types. -/
+is the zero value of each field (`fieldZero`). -/
 def zeroOf (p : Program) (te : Expr) : Option Val :=
   match te with
   | .ident _ name =>
     match p.structs.lookup name with
-    | some fields => (.strct ·) <$> fields.mapM fun (f, t) => (f, ·) <$> basicZeroOf p t
+    | some fields => (.strct ·) <$> fields.mapM fun (f, t) => (f, ·) <$> fieldZero p structDepth t
     | none => basicZeroOf p te
   -- A slice is `nil`, which has no elements.
   | .sliceType _ _ => some (.slice [])
@@ -1892,7 +1938,7 @@ def structLit (p : Program) (fields : List (String × Expr)) (elts : List Expr) 
     return .strct (← fields.mapM fun (f, t) =>
       match given.lookup f with
       | some v => some (f, v)
-      | none => (f, ·) <$> basicZeroOf p t)
+      | none => (f, ·) <$> fieldZero p structDepth t)
   else if elts.any (keyName? · |>.isSome) || vals.length != fields.length then none
   else some (.strct ((fields.map (·.1)).zip vals))
 

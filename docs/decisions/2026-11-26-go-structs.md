@@ -32,6 +32,9 @@ stay on the string translation.
 
 ## Why some forms are refused
 
+A [later record](2027-01-02-go-nested-structs.md) accepts fields of struct
+types.
+
 - A field whose type is a struct, a named type or anything else outside the
   four basic types, and embedded fields: each needs its own rules for zero
   values and selectors.

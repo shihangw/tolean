@@ -404,17 +404,23 @@ declare a name of a variable it uses. The
 reasons.
 
 A pure function may also use a struct type of the package whose fields have
-those four types, such as `type Point struct { X int; Y int }`. It may build
-one with `Point{}`, `Point{x, y}`, `Point{Y: y, X: x}`, which can name the
-fields in any order, or `Point{X: x}`, which gives the other fields their zero
-values, or declare one with `var p Point`, which holds the zero
+those four types, such as `type Point struct { X int; Y int }`, or are such
+struct types themselves, to any depth up to 64. An empty struct is one too. It
+may build one with `Point{}`, `Point{x, y}`, `Point{Y: y, X: x}`, which can
+name the fields in any order, or `Point{X: x}`, which gives the other fields
+their zero values, or declare one with `var p Point`, which holds the zero
 value of each field, read a field with `p.X`, and set a field of a local
 with `p.X = e`, and compare two with `==` or `!=`, which compares every
-field. The output declares a `structure`, which derives `DecidableEq` when
-every field has one of the four types, writes `{ p with X := e }` for the
+field. A field of a struct type is read as `r.a.x`, and a whole struct can be
+passed, returned and copied. The output declares a `structure`, which derives
+`DecidableEq` when every field has one of the four types or is such a
+structure, writes `{ p with X := e }` for the
 assignment and `decide (p = q)` for `p == q`. An embedded field, a field of
 another type, and a keyed literal in another order than the fields with a
-value that can panic keep the function on the string translation. The [decision record](../decisions/2026-11-26-go-structs.md)
+value that can panic keep the function on the string translation. So does
+`r.a.x = e`, which assigns a field inside a field. The
+[record on nested structs](../decisions/2027-01-02-go-nested-structs.md)
+gives the rules. The [decision record](../decisions/2026-11-26-go-structs.md)
 gives the reasons, and the corpus package `structs` shows the output.
 
 A pure function may also take, return and build slices of those four types,
@@ -980,9 +986,18 @@ panic, helper calls inside arms, and one through three sequential loops,
 each with one through ten branches. A long body like these is proved
 [one statement at a time](../decisions/2026-12-21-go-statement-joins.md), so
 the cost of the proof grows with its length and not with its number of
-paths. That proof does not cover a local or a loop element that is a struct.
-A long body with one can still exhaust Lean's default heartbeat limit, and
-then Lean rejects its certificate.
+paths. The proof covers a local or a loop element that is a struct. A loop
+whose body calls a helper in each of thirteen branches still exhausts Lean's
+default heartbeat limit, and then Lean rejects its certificate
+([#628](https://github.com/shihangw/tolean/issues/628)).
+
+A function that uses a struct that holds a struct, directly or through a
+call, has a theorem only within limits, because a proof that Lean rejects takes the other theorems with it.
+It may have at most 8 branches and 16 tests before a panic. Each such struct
+may have at most 64 fields of basic types in all and 32 of its own. A
+comparison counts more as the struct grows: with 16 such fields a function may
+make 4 comparisons. A function past these limits is translated, and the
+certificate lists it without a theorem.
 
 A theorem covers a function whose parameters and result are `int`, `int64`,
 `bool`, `string`, a struct of the package, or a slice of one of these or of

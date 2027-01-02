@@ -1071,11 +1071,11 @@ theorem plain_out {ρ : Eval.Env} {c : IR.Expr} (hd : divisors c = []) :
 
 /-! ### Structs -/
 
-theorem structTys_some {ctx : Ctx} {name : String} {tys : List (String × Ty)}
-    (h : structTys ctx name = some tys) :
+theorem structTys_some {ctx : Ctx} {depth : Nat} {name : String} {tys : List (String × Ty)}
+    (h : structTysAt ctx (depth + 1) name = some tys) :
     ∃ fields, ctx.program.structs.lookup name = some fields ∧ (fields.map (·.1)).Nodup ∧
-      fieldTys ctx fields = some tys := by
-  unfold structTys at h
+      fieldTys ctx (acceptedStructs ctx depth []).contains fields = some tys := by
+  rw [structTysAt, structFields] at h
   cases hl : ctx.program.structs.lookup name with
   | none => simp [hl] at h
   | some fields =>
@@ -1084,16 +1084,16 @@ theorem structTys_some {ctx : Ctx} {name : String} {tys : List (String × Ty)}
     · next hc => simp only [Bool.and_eq_true, decide_eq_true_eq] at hc; exact ⟨fields, rfl, hc.2, h⟩
     · simp at h
 
-theorem fieldTys_names {ctx : Ctx} :
-    ∀ {fields : List (String × Expr)} {tys : List (String × Ty)}, fieldTys ctx fields = some tys →
-      tys.map (·.1) = fields.map (·.1)
+theorem fieldTys_names {ctx : Ctx} {nested : String → Bool} :
+    ∀ {fields : List (String × Expr)} {tys : List (String × Ty)},
+      fieldTys ctx nested fields = some tys → tys.map (·.1) = fields.map (·.1)
   | [], tys, h => by simp [fieldTys] at h; subst h; rfl
   | (f, te) :: rest, tys, h => by
     simp only [fieldTys] at h
-    cases hb : basicTypeOf ctx te with
+    cases hb : fieldTy ctx nested te with
     | none => simp [hb] at h
     | some t =>
-      cases hr : fieldTys ctx rest with
+      cases hr : fieldTys ctx nested rest with
       | none => simp [hb, hr] at h
       | some rtys =>
         simp only [hb, hr, Option.bind_eq_bind, Option.bind_some] at h
@@ -1128,64 +1128,170 @@ theorem basic_zero {ctx : Ctx} {te : Expr} {t : Ty} (ht : basicTypeOf ctx te = s
         split at this <;> simp_all
   | _ => simp [basicTypeOf] at ht
 
-theorem basic_divisors {ctx : Ctx} {te : Expr} {t : Ty} (_ht : basicTypeOf ctx te = some t) :
-    divisors (zeroCode t) = [] := by
+/-- A field type is a predeclared type, or a struct type of the package that
+`basicZeroOf` has no value for. -/
+theorem fieldTy_some {ctx : Ctx} {nested : String → Bool} {te : Expr} {t : Ty}
+    (h : fieldTy ctx nested te = some t) :
+    basicTypeOf ctx te = some t ∨ ∃ s name fields, te = .ident s name ∧ t = .strct name ∧
+      ctx.program.structs.lookup name = some fields ∧ Eval.basicZeroOf ctx.program te = none := by
+  unfold fieldTy at h
+  cases hb : basicTypeOf ctx te with
+  | some u => simp only [hb] at h; exact .inl h
+  | none =>
+    cases te with
+    | ident s name =>
+      simp only [hb] at h
+      split at h
+      · next hc =>
+        simp only [Bool.and_eq_true, Option.isNone_iff_eq_none] at hc
+        obtain ⟨fields, hf⟩ := Option.isSome_iff_exists.mp hc.1.1
+        exact .inr ⟨s, name, fields, rfl, (Option.some.inj h).symm, hf, hc.2⟩
+      · simp at h
+    | _ => simp [hb] at h
+
+theorem zeroAt_basic {ctx : Ctx} {te : Expr} {t : Ty} (h : basicTypeOf ctx te = some t) (n : Nat) :
+    zeroAt ctx n t = zeroCode t := by
+  have : ∀ name, t ≠ .strct name := by
+    rintro name rfl
+    have key : ∀ u, basicType u ≠ some (.strct name) := by
+      intro u hu
+      unfold basicType at hu
+      split at hu <;> simp at hu
+    cases te with
+    | ident _ x =>
+      simp only [basicTypeOf] at h
+      split at h
+      · exact key _ h
+      · split at h
+        · simp at h
+        · exact key _ h
+    | _ => simp [basicTypeOf] at h
+  cases n with
+  | zero => simp [zeroAt]
+  | succ n =>
+    cases t with
+    | strct name => exact absurd rfl (this name)
+    | _ => simp [zeroAt]
+
+theorem zeroCode_divisors (t : Ty) : divisors (zeroCode t) = [] := by
   cases t <;> simp [zeroCode, divisors, divisors.divisorsList]
 
-theorem zeroFields_divisors :
-    ∀ tys : List (String × Ty),
-      divisors.divisorsFields (tys.map fun (f, t) => (f, zeroCode t)) = []
+theorem zeroFields_divisors {zero : Ty → IR.Expr} (h : ∀ t, divisors (zero t) = []) :
+    ∀ tys : List (String × Ty), divisors.divisorsFields (tys.map fun (f, t) => (f, zero t)) = []
   | [] => by simp [divisors.divisorsFields]
   | (_, t) :: tys => by
-    simp only [List.map_cons, divisors.divisorsFields, zeroFields_divisors tys, List.append_nil]
-    cases t <;> simp [zeroCode, divisors, divisors.divisorsList]
+    simp only [List.map_cons, divisors.divisorsFields, h t, zeroFields_divisors h tys, List.append_nil]
 
-theorem elemZero_divisors (ctx : Ctx) (t : Ty) : divisors (elemZero ctx t) = [] := by
-  cases t with
-  | strct name =>
-    simp only [elemZero]
-    split
-    · simp [divisors, zeroFields_divisors]
-    · simp [divisors]
-  | _ => simp [elemZero, zeroCode, divisors, divisors.divisorsList]
+theorem zeroAt_divisors (ctx : Ctx) : ∀ (n : Nat) (t : Ty), divisors (zeroAt ctx n t) = []
+  | 0, t => by simpa [zeroAt] using zeroCode_divisors t
+  | n + 1, t => by
+    cases t with
+    | strct name =>
+      simp only [zeroAt]
+      split
+      · simp [divisors, zeroFields_divisors (zeroAt_divisors ctx n)]
+      · simp [divisors]
+    | _ => simpa [zeroAt] using zeroCode_divisors _
 
-/-- `S{}`: each field's zero value. -/
-theorem zero_fields {ctx : Ctx} {ρ : Eval.Env} :
+theorem elemZero_divisors (ctx : Ctx) (t : Ty) : divisors (elemZero ctx t) = [] :=
+  zeroAt_divisors ctx _ t
+
+/-- The zero values of the fields of a struct, given that of each field. -/
+theorem zeroFields_sound {ctx : Ctx} {ρ : Eval.Env} {nested : String → Bool} {zero : Ty → IR.Expr}
+    {z : Expr → Option Val}
+    (hz : ∀ te t w, fieldTy ctx nested te = some t → IR.Expr.eval fs fuel ρ (zero t) = some w →
+      z te = some w) :
     ∀ {fields : List (String × Expr)} {tys : List (String × Ty)} {vs : List (String × Val)},
-      fieldTys ctx fields = some tys →
-      IR.Expr.evalFields fs fuel ρ (tys.map fun (f, t) => (f, zeroCode t)) = some vs →
-      divisors.divisorsFields (tys.map fun (f, t) => (f, zeroCode t)) = [] ∧
-      fields.mapM (fun (f, te) => (f, ·) <$> Eval.basicZeroOf ctx.program te) = some vs
+      fieldTys ctx nested fields = some tys →
+      IR.Expr.evalFields fs fuel ρ (tys.map fun (f, t) => (f, zero t)) = some vs →
+      fields.mapM (fun (f, te) => (f, ·) <$> z te) = some vs
   | [], tys, vs, h, hv => by
     simp [fieldTys] at h; subst h
     simp [IR.Expr.evalFields] at hv; subst hv
-    simp [divisors.divisorsFields]
+    rfl
   | (f, te) :: rest, tys, vs, h, hv => by
     simp only [fieldTys] at h
-    cases hb : basicTypeOf ctx te with
+    cases hb : fieldTy ctx nested te with
     | none => simp [hb] at h
     | some t =>
-      cases hr : fieldTys ctx rest with
+      cases hr : fieldTys ctx nested rest with
       | none => simp [hb, hr] at h
       | some rtys =>
         simp only [hb, hr, Option.bind_eq_bind, Option.bind_some] at h
         split at h
         · simp at h; subst h
           simp only [List.map_cons, IR.Expr.evalFields, Option.bind_eq_bind] at hv
-          cases hw : IR.Expr.eval fs fuel ρ (zeroCode t) with
+          cases hw : IR.Expr.eval fs fuel ρ (zero t) with
           | none => simp [hw] at hv
           | some w =>
-            cases hws : IR.Expr.evalFields fs fuel ρ (rtys.map fun (f, t) => (f, zeroCode t)) with
+            cases hws : IR.Expr.evalFields fs fuel ρ (rtys.map fun (f, t) => (f, zero t)) with
             | none => simp [hw, hws] at hv
             | some ws =>
-              simp [hw, hws] at hv; subst hv
-              obtain ⟨hd, hm⟩ := zero_fields hr hws
-              refine ⟨?_, ?_⟩
-              · simp [divisors.divisorsFields, basic_divisors hb, hd]
-              · have hm' : rest.mapM (fun x => Option.map (fun y => (x.1, y)) (Eval.basicZeroOf ctx.program x.2)) = some ws := by
-                  rw [← hm]; rfl
-                simp [List.mapM_cons, basic_zero hb hw, hm']
+              simp [hw, hws] at hv
+              subst hv
+              have ih := zeroFields_sound (z := z) hz hr hws
+              rw [List.mapM_cons, ih]
+              simp [hz te t w hb hw]
         · simp at h
+
+/-- The code of a zero value that nests `n` struct types has the value that
+the interpreter gives with at least that depth. -/
+theorem zeroAt_sound {ctx : Ctx} {ρ : Eval.Env} :
+    ∀ (n : Nat) (nested : String → Bool) (te : Expr) (t : Ty) (w : Val),
+      fieldTy ctx nested te = some t → IR.Expr.eval fs fuel ρ (zeroAt ctx n t) = some w →
+      ∀ m, n ≤ m → Eval.fieldZero ctx.program m te = some w := by
+  intro n
+  induction n with
+  | zero =>
+    intro nested te t w ht hw m _
+    rcases fieldTy_some ht with hb | ⟨s, name, fields, rfl, rfl, -, -⟩
+    · exact Eval.fieldZero_basic (basic_zero hb (by simpa [zeroAt] using hw)) m
+    · simp [zeroAt, zeroCode, IR.Expr.eval] at hw
+  | succ n ih =>
+    intro nested te t w ht hw m hm
+    rcases fieldTy_some ht with hb | ⟨s, name, fields, rfl, rfl, hf, hnone⟩
+    · rw [zeroAt_basic hb] at hw
+      exact Eval.fieldZero_basic (basic_zero hb hw) m
+    · obtain ⟨m, rfl⟩ : ∃ k, m = k + 1 := ⟨m - 1, by omega⟩
+      simp only [zeroAt] at hw
+      split at hw
+      · next tys hst =>
+        obtain ⟨fields', hfl, -, hft⟩ := structTys_some hst
+        obtain rfl : fields = fields' := Option.some.inj (hf.symm.trans hfl)
+        simp only [IR.Expr.eval, Option.bind_eq_bind] at hw
+        cases hws : IR.Expr.evalFields fs fuel ρ (tys.map fun (f, t) => (f, zeroAt ctx n t)) with
+        | none => simp [hws] at hw
+        | some ws =>
+          simp [hws] at hw
+          subst hw
+          have := zeroFields_sound (z := Eval.fieldZero ctx.program m)
+            (fun te t w h h' => ih _ te t w h h' m (by omega)) hft hws
+          simp only [Eval.fieldZero, hnone, hf, this]
+          rfl
+      · simp [IR.Expr.eval] at hw
+
+/-- `S{}`: each field's zero value. -/
+theorem zero_struct {ctx : Ctx} {ρ : Eval.Env} {name : String} {tys : List (String × Ty)}
+    {fields : List (String × Expr)} {v : Val}
+    (hst : structTys ctx name = some tys) (hfl : ctx.program.structs.lookup name = some fields)
+    (hv : IR.Expr.eval fs fuel ρ (elemZero ctx (.strct name)) = some v) :
+    ∃ ws, v = .strct ws ∧
+      fields.mapM (fun (f, te) => (f, ·) <$> Eval.fieldZero ctx.program Eval.structDepth te) = some ws := by
+  have hst' : structTysAt ctx (63 + 1) name = some tys := hst
+  obtain ⟨fields', hfl', -, hft⟩ := structTys_some hst'
+  obtain rfl : fields = fields' := Option.some.inj (hfl.symm.trans hfl')
+  have : elemZero ctx (.strct name) =
+      .struct (tys.map fun (f, t) => (f, zeroAt ctx 63 t)) ⟨"", name⟩ [] := by
+    show zeroAt ctx (63 + 1) (.strct name) = _
+    simp only [zeroAt, hst']
+  rw [this] at hv
+  simp only [IR.Expr.eval, Option.bind_eq_bind] at hv
+  cases hws : IR.Expr.evalFields fs fuel ρ (tys.map fun (f, t) => (f, zeroAt ctx 63 t)) with
+  | none => simp [hws] at hv
+  | some ws =>
+    simp [hws] at hv
+    exact ⟨ws, hv.symm, zeroFields_sound
+      (fun te t w h h' => zeroAt_sound 63 _ te t w h h' _ (by decide)) hft hws⟩
 
 theorem evalFields_zip {ρ : Eval.Env} :
     ∀ {names : List String} {cs : List IR.Expr} {ws : List (String × Val)},
@@ -1342,7 +1448,7 @@ theorem mapM_given {p : Eval.Ordered} (L : List (String × Val)) :
       (∀ f v, (f, v) ∈ (fields.map (·.1)).zip vs → L.lookup f = some v) →
       fields.mapM (fun (f, t) => match L.lookup f with
         | some v => some (f, v)
-        | none => (f, ·) <$> Eval.basicZeroOf p t) = some ((fields.map (·.1)).zip vs)
+        | none => (f, ·) <$> Eval.fieldZero p Eval.structDepth t) = some ((fields.map (·.1)).zip vs)
   | [], [], _, _ => rfl
   | [], _ :: _, hl, _ | _ :: _, [], hl, _ => by simp at hl
   | (f, t) :: fs, v :: vs, hl, hL => by
@@ -1355,10 +1461,11 @@ theorem mapM_given {p : Eval.Ordered} (L : List (String × Val)) :
 /-- `S{}` gives each field its zero value. -/
 theorem structLit_empty (p : Eval.Ordered) (fields : List (String × Expr)) :
     Eval.structLit p fields [] [] =
-      (fields.mapM fun (x : String × Expr) => (x.1, ·) <$> Eval.basicZeroOf p x.2).map .strct := by
+      (fields.mapM fun (x : String × Expr) =>
+        (x.1, ·) <$> Eval.fieldZero p Eval.structDepth x.2).map .strct := by
   unfold Eval.structLit
   simp only [List.any_nil]
-  split <;> simp_all <;> cases (fields.mapM fun (x : String × Expr) => Option.map (fun y => (x.1, y)) (Eval.basicZeroOf p x.2)) <;> rfl
+  split <;> simp_all <;> cases (fields.mapM fun (x : String × Expr) => Option.map (fun y => (x.1, y)) (Eval.fieldZero p Eval.structDepth x.2)) <;> rfl
 
 /-- A struct literal whose elements give every field in order, with keys or
 without. -/
@@ -1394,7 +1501,7 @@ theorem structLit_all (p : Eval.Ordered) (fields : List (String × Expr)) (elts 
       (fun f v hm => lookup_zip_mem hn hm)
     have this' : fields.mapM (fun x => match List.lookup x.fst ((fields.map (·.1)).zip vs) with
         | some v => some (x.fst, v)
-        | none => Option.map (fun y => (x.fst, y)) (Eval.basicZeroOf p x.snd)) =
+        | none => Option.map (fun y => (x.fst, y)) (Eval.fieldZero p Eval.structDepth x.snd)) =
         some ((fields.map (·.1)).zip vs) := by
       rw [← this]; congr 1
     simp [hn, hin]
@@ -1432,7 +1539,7 @@ theorem structLit_keyed (p : Eval.Ordered) (fields : List (String × Expr)) (elt
     Eval.structLit p fields elts vs = Val.strct <$> fields.mapM (fun x =>
       match (keys.zip vs).lookup x.1 with
       | some v => some (x.1, v)
-      | none => Option.map (fun y => (x.1, y)) (Eval.basicZeroOf p x.2)) := by
+      | none => Option.map (fun y => (x.1, y)) (Eval.fieldZero p Eval.structDepth x.2)) := by
   unfold Eval.structLit
   have hin : keys.all (fields.lookup · |>.isSome) = true := by
     rw [List.all_eq_true]
@@ -1448,18 +1555,19 @@ theorem structLit_keyed (p : Eval.Ordered) (fields : List (String × Expr)) (elt
 /-- A keyed struct literal that leaves out fields: its fields evaluate the
 elements' codes in order, with the zero code of each field that no key
 names, and give the struct that the interpreter builds. -/
-theorem fillKeyed_sound {ctx : Ctx} {ρ : Eval.Env} :
+theorem fillKeyed_sound {ctx : Ctx} {ρ : Eval.Env} {nested : String → Bool} :
     ∀ {fields : List (String × Expr)} {tys : List (String × Ty)} {ks : List String}
       {cs : List (IR.Expr × Ty)} {fl : List (String × IR.Expr)} {ws : List (String × Val)},
-      fieldTys ctx fields = some tys → (fields.map (·.1)).Nodup →
-      fillKeyed tys ks cs = some fl → IR.Expr.evalFields fs fuel ρ fl = some ws →
+      fieldTys ctx nested fields = some tys → (fields.map (·.1)).Nodup →
+      fillKeyed (zeroAt ctx 63) tys ks cs = some fl → IR.Expr.evalFields fs fuel ρ fl = some ws →
       ∃ vs, IR.Expr.evalList fs fuel ρ (cs.map (·.1)) = some vs ∧
         divisors.divisorsFields fl = divisors.divisorsList (cs.map (·.1)) ∧
         ks.Sublist (fields.map (·.1)) ∧
         ∀ L : String → Option Val, (∀ f ∈ fields.map (·.1), L f = (ks.zip vs).lookup f) →
           fields.mapM (fun x => match L x.1 with
             | some v => some (x.1, v)
-            | none => Option.map (fun y => (x.1, y)) (Eval.basicZeroOf ctx.program x.2)) = some ws
+            | none => Option.map (fun y => (x.1, y))
+              (Eval.fieldZero ctx.program Eval.structDepth x.2)) = some ws
   | [], tys, ks, cs, fl, ws, ht, _, hf, hw => by
     simp only [fieldTys, Option.some.injEq] at ht
     subst ht
@@ -1475,10 +1583,10 @@ theorem fillKeyed_sound {ctx : Ctx} {ρ : Eval.Env} :
     | _ :: _, _, hf => simp [fillKeyed] at hf
   | (f, te) :: rest, tys, ks, cs, fl, ws, ht, hn, hf, hw => by
     simp only [fieldTys] at ht
-    cases hb : basicTypeOf ctx te with
+    cases hb : fieldTy ctx nested te with
     | none => simp [hb] at ht
     | some t =>
-    cases hr : fieldTys ctx rest with
+    cases hr : fieldTys ctx nested rest with
     | none => simp [hb, hr] at ht
     | some rtys =>
     simp only [hb, hr, Option.bind_eq_bind, Option.bind_some] at ht
@@ -1492,7 +1600,7 @@ theorem fillKeyed_sound {ctx : Ctx} {ρ : Eval.Env} :
         simp only [fillKeyed, Option.map_eq_map, Option.map_eq_some_iff] at hf
         obtain ⟨fl', hf', rfl⟩ := hf
         simp only [IR.Expr.evalFields, Option.bind_eq_bind] at hw
-        cases hz : IR.Expr.eval fs fuel ρ (zeroCode t) with
+        cases hz : IR.Expr.eval fs fuel ρ (zeroAt ctx 63 t) with
         | none => simp [hz] at hw
         | some w0 =>
         cases hws : IR.Expr.evalFields fs fuel ρ fl' with
@@ -1503,9 +1611,9 @@ theorem fillKeyed_sound {ctx : Ctx} {ρ : Eval.Env} :
         obtain ⟨vs, hvs, hd, hsub, hm⟩ := fillKeyed_sound hr hn.2 hf' hws
         have hnot : f ∉ ([] : List String) := fun hm' => hn.1 (hsub.subset hm')
         refine ⟨vs, hvs, ?_, hsub.trans (List.sublist_cons_self _ _), fun L hL => ?_⟩
-        · simp [divisors.divisorsFields, hd, basic_divisors hb]
+        · simp [divisors.divisorsFields, hd, zeroAt_divisors]
         · have hLf : L f = none := by rw [hL f (by simp)]; exact lookup_zip_none hnot
-          simp only [List.mapM_cons, hLf, basic_zero hb hz]
+          simp only [List.mapM_cons, hLf, zeroAt_sound 63 _ _ _ _ hb hz Eval.structDepth (by decide)]
           rw [hm L (fun g hg => hL g (by simp [hg]))]
           rfl
       | [], _ :: _ => simp [fillKeyed] at hf
@@ -1543,7 +1651,7 @@ theorem fillKeyed_sound {ctx : Ctx} {ρ : Eval.Env} :
         · simp only [hkf, Bool.false_eq_true, ↓reduceIte, Option.map_eq_map, Option.map_eq_some_iff] at hf
           obtain ⟨fl', hf', rfl⟩ := hf
           simp only [IR.Expr.evalFields, Option.bind_eq_bind] at hw
-          cases hz : IR.Expr.eval fs fuel ρ (zeroCode t) with
+          cases hz : IR.Expr.eval fs fuel ρ (zeroAt ctx 63 t) with
           | none => simp [hz] at hw
           | some w0 =>
           cases hws : IR.Expr.evalFields fs fuel ρ fl' with
@@ -1554,9 +1662,9 @@ theorem fillKeyed_sound {ctx : Ctx} {ρ : Eval.Env} :
           obtain ⟨vs, hvs, hd, hsub, hm⟩ := fillKeyed_sound hr hn.2 hf' hws
           have hnot : f ∉ (k :: ks) := fun hm' => hn.1 (hsub.subset hm')
           refine ⟨vs, hvs, ?_, hsub.trans (List.sublist_cons_self _ _), fun L hL => ?_⟩
-          · simp [divisors.divisorsFields, hd, basic_divisors hb]
+          · simp [divisors.divisorsFields, hd, zeroAt_divisors]
           · have hLf : L f = none := by rw [hL f (by simp)]; exact lookup_zip_none hnot
-            simp only [List.mapM_cons, hLf, basic_zero hb hz]
+            simp only [List.mapM_cons, hLf, zeroAt_sound 63 _ _ _ _ hb hz Eval.structDepth (by decide)]
             rw [hm L (fun g hg => hL g (by simp [hg]))]
             rfl
     · simp at ht
@@ -1954,8 +2062,10 @@ theorem expr_sound_aux {ctx : Ctx} (hp : ctx.program = p.toProgram) (hc : CallsA
               Except.bind] at h
         | slice et =>
           by_cases hti : ti.isNum = true
-          · simp only [hti, ↓reduceIte, pure_bind, pure_ok,
-              Prod.mk.injEq] at h
+          · simp only [hti, ↓reduceIte, pure_bind] at h
+            split at h
+            · simp [reject, throw, throwThe, MonadExceptOf.throw, bind, Except.bind] at h
+            simp only [Bool.false_eq_true, ↓reduceIte, pure_ok, Prod.mk.injEq] at h
             obtain ⟨rfl, -⟩ := h
             obtain ⟨x, y, z, hx, hy, hz, happ⟩ := out_ext3 hv
             obtain ⟨da, hda, hia, hs1⟩ := ihe env str cs _ hcs ρs ρo x ha hs hx
@@ -2333,7 +2443,7 @@ theorem expr_sound_aux {ctx : Ctx} (hp : ctx.program = p.toProgram) (hc : CallsA
         cases hst : structTys ctx name with
         | none => simp [hst] at h
         | some tys =>
-          obtain ⟨fields, hfl, hnd, hft⟩ := structTys_some hst
+          obtain ⟨fields, hfl, hnd, hft⟩ := structTys_some (depth := 63) hst
           have hnames := fieldTys_names hft
           simp only [hst] at h
           rw [hp] at hfl
@@ -2341,18 +2451,13 @@ theorem expr_sound_aux {ctx : Ctx} (hp : ctx.program = p.toProgram) (hc : CallsA
           · subst he
             simp only [List.isEmpty_nil, ↓reduceIte, pure_ok, Prod.mk.injEq] at h
             obtain ⟨rfl, -⟩ := h
-            simp only [IR.Expr.eval, Option.bind_eq_bind] at hv
-            cases hws : IR.Expr.evalFields fs fuel ρo (tys.map fun (f, t) => (f, zeroCode t)) with
-            | none => simp [hws] at hv
-            | some ws =>
-              simp [hws] at hv
-              subst hv
-              obtain ⟨hd, hm⟩ := zero_fields hft hws
-              rw [hp] at hm
-              refine ⟨[], by simp [divisors, hd, IR.Expr.evalList], by simp [divisors, hd, checkVals_nil], ?_⟩
-              rw [Eval.eval]
-              simp only [hfl, Eval.evalElems, Res.andThen_ok, structLit_empty, hm]
-              rfl
+            obtain ⟨ws, rfl, hm⟩ := zero_struct hst (by rw [hp]; exact hfl) hv
+            rw [hp] at hm
+            have hd := elemZero_divisors ctx (.strct name)
+            refine ⟨[], by simp [hd, IR.Expr.evalList], by simp [hd, checkVals_nil], ?_⟩
+            rw [Eval.eval]
+            simp only [hfl, Eval.evalElems, Res.andThen_ok, structLit_empty, hm]
+            rfl
           · have he' : elts.isEmpty = false := List.isEmpty_eq_false_iff.mpr he
             simp only [he', Bool.false_eq_true, ↓reduceIte] at h
             by_cases hpart : (elts.any (Eval.keyName? · |>.isSome) &&
@@ -2366,7 +2471,8 @@ theorem expr_sound_aux {ctx : Ctx} (hp : ctx.program = p.toProgram) (hc : CallsA
               obtain ⟨codes, hcodes, h⟩ := h
               obtain ⟨keys', codes', hok⟩ : ∃ ks cs, orderKeyed tys keys codes = (ks, cs) := ⟨_, _, rfl⟩
               simp only [hok] at h
-              cases hfk : fillKeyed tys keys' codes' with
+              rw [show Eval.structDepth - 1 = 63 from rfl] at h
+              cases hfk : fillKeyed (zeroAt ctx 63) tys keys' codes' with
               | none => simp [hfk, reject, throw, throwThe, MonadExceptOf.throw] at h
               | some fl =>
               simp only [hfk, pure_ok, Prod.mk.injEq] at h

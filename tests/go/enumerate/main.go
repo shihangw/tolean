@@ -3,7 +3,8 @@
 // for each combination of index depth, leaf type, use of the leaf, source,
 // local alias, helper call, loop and writes, plus mixed reads in one loop
 // (mixed), branches without a loop (branches), appends to local literals
-// (appended), error values (errorValues) and a few fixed shapes,
+// (appended), error values (errorValues), structs that hold structs
+// (structNests), the limits for their certificates (structLimits) and a few fixed shapes,
 // certifies it, and compiles every certificate that covers a function. It
 // exits non-zero on an unexpected rejection.
 //
@@ -490,6 +491,131 @@ func comparisons() []kase {
 	return out
 }
 
+// structNests covers structs whose fields are structs, one to four deep, and
+// an empty struct beside them. Each shape reads, builds, passes, copies or
+// compares such values, alone, in a branch, in a loop or in a slice.
+func structNests() []kase {
+	var out []kase
+	for depth := 1; depth <= 4; depth++ {
+		var types strings.Builder
+		types.WriteString("package p\n\ntype E struct{}\n\ntype S0 struct {\n\tV int\n\tB bool\n\tW string\n}\n\n")
+		for i := 1; i <= depth; i++ {
+			fmt.Fprintf(&types, "type S%d struct {\n\tIn S%d\n\tE  E\n\tN  int\n}\n\n", i, i-1)
+		}
+		t := "S" + strconv.Itoa(depth)
+		leaf := strings.Repeat(".In", depth) + ".V"
+		build := "S0{V: n}"
+		for i := 1; i <= depth; i++ {
+			build = fmt.Sprintf("S%d{In: %s}", i, build)
+		}
+		mk := fmt.Sprintf("func Mk(n int) %s {\n\treturn %s\n}\n\n", t, build)
+		add := func(shape, body string) {
+			name := fmt.Sprintf("Struct%sD%d", shape, depth)
+			out = append(out, kase{name, types.String() + mk + body, []string{"F", "Mk"}})
+		}
+		add("Read", fmt.Sprintf("func F(x %s) int {\n\treturn x%s\n}\n", t, leaf))
+		add("Zero", fmt.Sprintf("func F(n int) int {\n\tvar x %s\n\tvar e E\n\tif x == (%s{}) && e == x.E {\n\t\treturn x%s + n\n\t}\n\treturn n\n}\n", t, t, leaf))
+		add("Copy", fmt.Sprintf("func F(n int) int {\n\tx := Mk(n)\n\ty := x\n\tx = Mk(n + 1)\n\treturn x%s*10 + y%s\n}\n", leaf, leaf))
+		add("Build", fmt.Sprintf("func F(n int) %s {\n\tx := %s\n\treturn x\n}\n", t, build))
+		add("Two", fmt.Sprintf("func F(n int) (%s, %s) {\n\treturn Mk(n), %s{}\n}\n", t, t, t))
+		add("Eq", fmt.Sprintf("func F(x, y %s) bool {\n\treturn x == y\n}\n", t))
+		add("Ne", fmt.Sprintf("func F(x %s, n int) int {\n\tif x != Mk(n) {\n\t\treturn 1\n\t}\n\treturn 0\n}\n", t))
+		add("Branch", fmt.Sprintf("func F(n int) int {\n\tx := Mk(1)\n\tif n > 0 {\n\t\tx = Mk(n)\n\t}\n\treturn x%s\n}\n", leaf))
+		add("Loop", fmt.Sprintf("func F(n int) int {\n\tx := Mk(0)\n\ts := 0\n\tfor i := 0; i < n; i++ {\n\t\tif x != Mk(i) {\n\t\t\tx = Mk(i)\n\t\t}\n\t\ts += x%s\n\t}\n\treturn s + x%s\n}\n", leaf, leaf))
+		add("Elem", fmt.Sprintf("func F(xs []%s, i int) int {\n\treturn xs[i]%s\n}\n", t, leaf))
+		add("ElemEq", fmt.Sprintf("func F(xs []%s, x %s, i int) bool {\n\treturn xs[i] == x\n}\n", t, t))
+		add("Range", fmt.Sprintf("func F(xs []%s) int {\n\ts := 0\n\tfor _, x := range xs {\n\t\ts += x%s\n\t}\n\treturn s\n}\n", t, leaf))
+		add("Meth", fmt.Sprintf("func (s S0) Get() int {\n\treturn s.V\n}\n\nfunc F(x %s) int {\n\treturn x%s.Get()\n}\n", t, strings.Repeat(".In", depth)))
+		// Branches that assign a struct local, each under a condition with
+// `||`, are proved one statement at a time.
+for _, branches := range []int{5, 8} {
+var b strings.Builder
+b.WriteString("func F(n int) int {\n\tx := Mk(n)\n\ty := x\n\ts := 0\n")
+for i := 1; i <= branches; i++ {
+fmt.Fprintf(&b, "\tif x != y || x%s > %d {\n\t\tx = Mk(x%s + %d)\n\t\ts += x%s\n\t}\n", leaf, i, leaf, i, leaf)
+}
+b.WriteString("\treturn s\n}\n")
+add("Joins"+strconv.Itoa(branches), b.String())
+}
+add("Panic", fmt.Sprintf("func Q(a, b int) %s {\n\treturn Mk(a / b)\n}\n\nfunc F(a, b int) int {\n\tx := Q(a, b)\n\treturn x%s\n}\n", t, leaf))
+	}
+	return out
+}
+
+// structLimits covers names that are also struct types, and bodies on both
+// sides of the limits for functions that use a struct that holds a struct
+// (`nestedLimit`). A `Struct` case must keep its root. A `Nest` case may be
+// listed without a theorem, but its certificate file must still check, with
+// the theorem of `Keep`.
+func structLimits() []kase {
+var out []kase
+head := "package p\n\ntype Point struct {\n\tX, Y int\n}\n\ntype Segment struct {\n\tFrom, To Point\n}\n\nfunc Keep(n int) int {\n\treturn n + 1\n}\n\n"
+add := func(name, source string) {
+out = append(out, kase{name, source, []string{"F", "Keep"}})
+}
+add("StructTypeNames", head+"func F(Point, n int) int {\n\tSegment := Point * n\n\treturn Segment\n}\n")
+add("StructTypeNameZero", head+"func F(Point int) int {\n\tvar s Segment\n\treturn s.From.X + Point\n}\n")
+body := func(n int, branch string) string {
+var b strings.Builder
+for i := 1; i <= n; i++ {
+b.WriteString(strings.ReplaceAll(branch, "#", strconv.Itoa(i)))
+}
+return b.String()
+}
+for _, n := range []int{2, 8, 12, 24} {
+kind := "Struct"
+if n > 8 {
+kind = "Nest"
+}
+add(fmt.Sprintf("%sReads%d", kind, n), head+"func F(s []Segment, a Segment, i int) Segment {\n\tr := a\n"+body(n, "\tif r.From.X > i {\n\t\tr = s[#]\n\t}\n")+"\treturn r\n}\n")
+add(fmt.Sprintf("%sContinue%d", kind, n), head+"func F(s []Segment, a Segment, i int) Segment {\n\tr := a\n\tfor j := 0; j < i; j++ {\n"+body(n/2, "\t\tif r.From.X > # {\n\t\t\tcontinue\n\t\t}\n\t\tif r != s[j] {\n\t\t\tr = s[#]\n\t\t}\n")+"\t}\n\treturn r\n}\n")
+}
+for _, n := range []int{8, 24} {
+kind := "Struct"
+if n > 8 {
+kind = "Nest"
+}
+add(fmt.Sprintf("%sStraight%d", kind, n), head+"func F(s []Segment, a Segment, i int) Segment {\n\tr := a\n"+body(n, "\tr = s[i+#]\n\tr.From = s[#].To\n")+"\treturn r\n}\n")
+}
+// A function that uses such a struct only through a call.
+callee := head + "func H(n int) int {\n\tvar a Segment\n\treturn a.From.X + n\n}\n\n"
+for _, n := range []int{2, 24} {
+kind := "Struct"
+if n > 8 {
+kind = "Nest"
+}
+add(fmt.Sprintf("%sCaller%d", kind, n), callee+"func F(s []int, i int) int {\n\tr := 0\n"+body(n, "\tif s[#] > i {\n\t\tr += H(s[i])\n\t}\n")+"\treturn r\n}\n")
+}
+for _, width := range []int{2, 8, 16, 32, 40} {
+var fields strings.Builder
+for i := 0; i < width; i++ {
+fmt.Fprintf(&fields, "\tF%d int\n", i)
+}
+leaf := "package p\n\ntype Leaf struct {\n" + fields.String() + "}\n\nfunc Keep(n int) int {\n\treturn n + 1\n}\n\n"
+two := leaf + "type S struct {\n\tA, B Leaf\n}\n\n"
+for _, n := range []int{1, 4, 8} {
+// A struct with more than 32 fields has no decoder, flat or not.
+if width > 32 {
+break
+}
+add(fmt.Sprintf("NestCompareW%dB%d", width, n), two+"func F(a S, i int) S {\n\tr := a\n\tvar z S\n"+body(n, "\tif r != z && r.A != a.B {\n\t\tr = z\n\t} else if r.A.F0 > # {\n\t\tr = a\n\t}\n")+"\treturn r\n}\n")
+}
+// A struct with more than 32 fields, one of which holds a struct.
+wide := "package p\n\ntype In struct {\n\tV int\n}\n\ntype S struct {\n" + fields.String() + "\tIn In\n}\n\nfunc Keep(n int) int {\n\treturn n + 1\n}\n\n"
+add(fmt.Sprintf("NestWide%d", width), wide+"func F(a S) int {\n\treturn a.F0 + a.In.V\n}\n")
+}
+for _, depth := range []int{5, 14} {
+var b strings.Builder
+b.WriteString("package p\n\ntype S0 struct {\n\tA, B int\n}\n\n")
+for i := 1; i <= depth; i++ {
+fmt.Fprintf(&b, "type S%d struct {\n\tA, B S%d\n}\n\n", i, i-1)
+}
+fmt.Fprintf(&b, "func Keep(n int) int {\n\treturn n + 1\n}\n\nfunc F(x S%d) int {\n\treturn x%s.B\n}\n", depth, strings.Repeat(".A", depth))
+add(fmt.Sprintf("NestTree%d", depth), b.String())
+}
+return out
+}
+
 // sequential varies the body cost independently of the number of iterations.
 func sequential() []kase {
 	var out []kase
@@ -874,7 +1000,7 @@ func all() []kase {
 	out = append(out, appended()...)
 	out = append(out, errorValues()...)
 	out = append(append(append(append(append(append(append(out, mixed()...), branches()...), fixed...), comparisons()...), sequential()...), conditionLoops()...), scaling()...)
-	return append(append(out, reads()...), branchReads()...)
+	return append(append(append(append(out, reads()...), branchReads()...), structNests()...), structLimits()...)
 }
 
 type result struct {
@@ -890,7 +1016,8 @@ func requiresRoot(name string) bool {
 	}
 	return strings.HasPrefix(name, "Error") || strings.HasPrefix(name, "Compare") || strings.HasPrefix(name, "Sequential") ||
 strings.HasPrefix(name, "Conditions") || strings.HasPrefix(name, "Scale") ||
-		strings.HasPrefix(name, "Reads") || strings.HasPrefix(name, "BranchRead")
+		strings.HasPrefix(name, "Reads") || strings.HasPrefix(name, "BranchRead") ||
+		strings.HasPrefix(name, "Struct")
 }
 
 func main() {

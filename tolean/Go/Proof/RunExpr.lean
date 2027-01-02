@@ -1589,14 +1589,14 @@ theorem fields_mapM {q : Eval.Program} (given : List (String × Eval.Val)) :
       fields.map (fun f => Eval.basicZeroOf q f.2) = ks.map (fun f => some f.2.zeroScalar) →
       fields.mapM (fun (f, t) => match given.lookup f with
         | some v => some (f, v)
-        | none => (f, ·) <$> Eval.basicZeroOf q t) =
+        | none => (f, ·) <$> Eval.fieldZero q Eval.structDepth t) =
         some ((zeros ks).map fun (g, w) => (g, (given.lookup g).getD w))
   | [], [], _, _ => rfl
   | (f, t) :: fields, (g, k) :: ks, h1, h2 => by
     simp only [List.map_cons, List.cons.injEq] at h1 h2
     obtain ⟨rfl, h1⟩ := h1
     rw [List.mapM_cons, fields_mapM given h1 h2.2]
-    cases h : given.lookup f <;> simp [zeros, h, h2.1]
+    cases h : given.lookup f <;> simp [zeros, h, Eval.fieldZero_basic h2.1]
   | [], _ :: _, h, _ => by simp at h
   | _ :: _, [], h, _ => by simp at h
 
@@ -3528,19 +3528,25 @@ theorem eq_basic {k : Kind} {v v' : Eval.Val} {w w' : Memory.Val} {t t' : Ty} {m
     Memory.eqVal m w w' = some b := by
   cases h <;> cases h' <;> simp_all [Eval.eqBasic, Memory.eqVal] <;> simp [← hb, Bool.beq_eq_decide_eq]
 
+theorem eqField_scalar {k : Kind} {v v' : Eval.Val} {w : Memory.Val} {t : Ty} {m : Store} {O : Nat → Prop}
+    (hk : HoldsScalar p k t) (h : Has p O m k v w t) : Eval.eqField v v' = Eval.eqBasic v v' := by
+  cases h <;> first | exact hk.elim | (cases v' <;> simp [Eval.eqField])
+
 /-- When `Spec/Eval.lean` compares two structs, `Spec/Run.lean` has the same answer. -/
 theorem eq_fields {m₁ m₂ m : Store} {O₁ O₂ : Nat → Prop} : ∀ {ks : List (String × Kind)}
     {vs vs' : List (String × Eval.Val)} {ws ws' : List (String × Memory.Val)} {ts ts' : List (String × Ty)},
     HasFields p O₁ m₁ ks vs ws ts → HasFields p O₂ m₂ ks vs' ws' ts' → "_" ∉ ks.map (·.1) →
       ∀ {b : Bool}, Eval.eqFields vs vs' = some b → Memory.eqFields m ws ws' = some b
   | _, _, _, _, _, _, _, .nil, .nil, _, _, hb => by simpa [Eval.eqFields, Memory.eqFields] using hb
-  | _, _, _, _, _, _, _, .cons (f := f) _ hv h, .cons _ hv' h', hn, b, hb => by
+  | _, _, _, _, _, _, _, .cons (f := f) ht hv h, .cons _ hv' h', hn, b, hb => by
     simp only [List.map_cons, List.mem_cons, not_or] at hn
     rw [Eval.eqFields_cons, if_pos rfl] at hb
     simp only [Option.bind_eq_bind, Option.bind_eq_some_iff] at hb
     obtain ⟨x, hx, y, hy, hb⟩ := hb
     obtain rfl : (x && y) = b := by simpa using hb
     rw [Memory.eqFields]
+    -- The fields have basic types.
+    rw [eqField_scalar ht hv] at hx
     simp only [bne_self_eq_false, Bool.false_eq_true, if_false, beq_eq_false_iff_ne.mpr (Ne.symm hn.1),
       eq_basic (m := m) hv hv' hx, Option.bind_eq_bind, Option.bind_some]
     cases x
