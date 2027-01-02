@@ -87,6 +87,24 @@ function that can hand its value on. A `main` that only prints an element
 through a reached function is fine. A variable that the proved path passes
 as a parameter follows its own rules, given below.
 
+Go also computes every variable that no root reaches, including `var _ = …`,
+and runs every `init` function, before any root can run. The output leaves
+them out, so Tolean refuses the package unless it can show that each of them
+ends, does not panic and does not change what the roots read. It looks into
+the functions of the package that they call. It accepts literals, composite
+literals, `make` and `new` with small constant sizes, function literals,
+method values of struct values, conversions, arithmetic that cannot panic,
+the library calls that it can leave out elsewhere, a few constructors such as
+`context.Background` and `sync.OnceValue`, and `regexp.MustCompile` of a
+literal pattern in a common part of the syntax. An `init` function may also
+fill variables that the roots do not reach, for example a map that started
+as a literal, and loop over a slice, a map or a constant count. Anything else
+is refused, even when Go would run it without harm: for example a call of
+another library, an index into a slice or array, a goroutine or `defer`, and
+a method call through a pointer variable. Imported packages initialize first,
+and Tolean does not check them. In a project, each package that Tolean
+translates gets this check.
+
 A struct can embed another struct. The embedded field has the name of its
 type, so `Dot{Point: Point{X: 1}}` sets it, and `d.X` reads the promoted field
 as `d.Point.X`. Promoted methods are not supported. An interface parameter can
