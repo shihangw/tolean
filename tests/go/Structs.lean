@@ -53,8 +53,8 @@ private def point := "type P struct {\n  X int\n  Y int\n  On bool\n}"
 #guard check point "p := P{1, 2, false}; p.X = x; p.On = true; if p.On { return p.X + p.Y }; return 0" 10 12
 -- A literal's division panics, as Go's does.
 #guard check point "if x == 0 { return -1 }; p := P{10 / x, 0, false}; return p.X" 5 2
--- A struct with a field of another struct type.
-#guard refused "type Q struct { A int }\ntype R struct { Q Q }" "r := R{}; return r.Q.A"
+-- A struct with a field of a struct type that is outside the subset.
+#guard refused "type Q struct { A []int }\ntype R struct { Q Q }" "r := R{}; return len(r.Q.A)"
 -- Keys out of order. A value with a check keeps the order of the source.
 #guard check point "p := P{Y: x, X: 2, On: true}; return p.X * 10 + p.Y" 5 25
 #guard check point "p := P{On: true, X: x}; return p.X" 5 5
