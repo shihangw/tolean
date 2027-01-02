@@ -90,38 +90,37 @@ as a parameter follows its own rules, given below.
 Go also computes every variable that no root reaches, including `var _ = …`,
 and runs every `init` function, before any root can run. The output leaves
 them out, so the translation looks into them, and into the functions of the
-package that they call. The rule has two parts.
+package that they call. It follows no values: it only knows how each variable
+is declared and whether code assigns it.
 
-Tolean refuses the package when this code is known to stop the program: it
-calls `panic`, `os.Exit` or `log.Fatal`, a loop without a condition never
-ends, or a function calls itself without a condition. It also refuses an
-operation of the language that can panic, unless it can show that it does
-not: an index, a slice expression, a division, a shift, a write into a map, a
-read through a pointer, a call of a nil function, a conversion of a slice to
-an array, the size of `make`, a type assertion with one result, a map key or
-a comparison of interface values. An index is shown safe when it is a constant
-within an array or a slice of known length, the key or the counter of a loop
-over the same array or slice, a counter below a constant that is at most the
-length, `x[len(x)-1]` where `x` has an element, or a byte into 256 elements
-or more. The rule above for reached variables still applies: code that can
-change one of them is refused.
+Tolean refuses the package when this code fails each time the package starts.
+Such code always runs, and it calls `panic`, `os.Exit` or `log.Fatal`, has a
+loop that cannot end, calls itself without a condition, divides by a constant
+zero, indexes outside a literal or an array, gives `make` a constant size out
+of range, gives `regexp.MustCompile` an invalid constant pattern, or indexes,
+writes through or calls a variable that is nil because nothing assigns it.
+Code under a condition, in a loop, after a `return`, or in a function with
+`defer` does not always run. The rule above for reached variables still
+applies: code that can change one of them is refused.
 
-Where the code does something else that Tolean does not follow, it translates
-the package and prints a warning with the position: it assumes that this part
-of initialization finishes normally. This covers calls of other libraries,
-such as `flag.String` or `sql.Open`, calls of function values that it does not
-know, loops that may not end, recursion under a condition, sizes of 2²⁴ or
-more, regular expressions outside a common part of the syntax, goroutines and
-other bodies that the parser does not read, and values that other code
-returned. The output has each assumption in a comment after its first line,
-and the chain manifest has it as a trusted node of kind `assumption`, so
-`tolean chain trust` lists it. A warning names only the first such place of
-a variable or `init` function.
+Where this code may fail, Tolean translates the package and prints a warning:
+it assumes that this part of initialization finishes normally. Examples are
+`if err != nil { panic(err) }`, `os.Args[0]`, a type assertion, a call of
+another library such as `flag.String` or `sql.Open`, a call of a function
+value or of a method on an unknown type, a goroutine, and a loop that may not
+end. The output has each assumption in a comment after its first line, and the
+chain manifest has it as a trusted node of kind `assumption`, so
+`tolean chain trust` lists it. One comment gives up to five places of a
+variable or `init` function.
 
-The check has limits. It does not look into imported packages. In a project,
-each package that Tolean translates gets this check. In a body that the parser
-does not read, it only looks for the names of `panic` and of the calls that
-exit.
+Tolean is silent about what it can show to be safe, such as `errors.New`,
+`fmt.Errorf` of plain values, literals, `make`, a valid regular expression,
+filling a map in `init`, and filling a table in a counted or `range` loop.
+
+The check does not look into imported packages. In a project, each package
+that Tolean translates gets this check. It does not read a body that has Go
+that Tolean does not parse, such as a `go` statement, and warns about it.
+
 
 A struct can embed another struct. The embedded field has the name of its
 type, so `Dot{Point: Point{X: 1}}` sets it, and `d.X` reads the promoted field
