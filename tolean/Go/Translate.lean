@@ -4281,6 +4281,10 @@ private partial def checkBounds (s : Span) (obj : Expr) (v : Val) (key : Expr) (
     unless v.len.any (fun n => 0 ≤ i && i < n) do hazard s "the index can be out of range"
     return
   if k.bound.any (fun b => v.len.any (b ≤ ·)) then return
+  -- `x[len(x)-1]`, where `x` has at least that many elements.
+  if let (.binary _ "-" (.call _ (.ident _ "len") [x] false) back, .ident _ n) := (unparen key, unparen obj) then
+    if let .ident _ m := unparen x then
+      if m == n && (← known back : Option Int).any (fun b => 1 ≤ b && v.len.any fun n => b ≤ Int.ofNat n) then return
   if let (some (name, at_), .ident _ n) := (k.within, unparen obj) then
     if name == n && at_ == (← version n) then return
   if let some (.ident _ t) ← kindOf k then

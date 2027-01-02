@@ -102,8 +102,9 @@ an array, the size of `make`, a type assertion with one result, a map key or
 a comparison of interface values. An index is shown safe when it is a constant
 within an array or a slice of known length, the key or the counter of a loop
 over the same array or slice, a counter below a constant that is at most the
-length, or a byte into 256 elements or more. The rule above for reached
-variables still applies: code that can change one of them is refused.
+length, `x[len(x)-1]` where `x` has an element, or a byte into 256 elements
+or more. The rule above for reached variables still applies: code that can
+change one of them is refused.
 
 Where the code does something else that Tolean does not follow, it translates
 the package and prints a warning with the position: it assumes that this part
