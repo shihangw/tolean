@@ -691,8 +691,8 @@ func appended() []kase {
 }
 
 // reads puts one to eight conditional reads in a row, with no loop (#625):
-// of a parameter, of a local literal beside an unused one, and of a field of
-// a slice of structs.
+// of a parameter, of a local literal after a store that the next one replaces,
+// and of a field of a slice of structs.
 func reads() []kase {
 	var out []kase
 	for _, src := range []string{"Param", "Lit", "Pt"} {
@@ -709,9 +709,13 @@ func reads() []kase {
 			}
 			fmt.Fprintf(&b, "func F(%s) int {\n", params)
 			if src == "Lit" {
-				b.WriteString("a := []int{v, 0, v + 1}\nb := []int{v, 1, v + 1}\n")
+				b.WriteString("a := []int{v, 0, v + 1}\n")
+				// The first value is dead in the output, which made the
+				// proof of five reads too dear.
+				b.WriteString("s := 1\ns = 0\n")
+			} else {
+				b.WriteString("s := 0\n")
 			}
-			b.WriteString("s := 0\n")
 			for n := 0; n < count; n++ {
 				fmt.Fprintf(&b, "if v > %d {\ns += %s\n}\n", n, read)
 			}
